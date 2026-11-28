@@ -1,3 +1,9 @@
+//! The type codes of the MessagePack++ formats.
+
+/// First byte of every basic format.
+///
+/// The values `0xd4` to `0xd8` are fixext 1, 2, 4, 8, and 16 in vanilla
+/// MessagePack. MessagePack++ uses them for its own formats.
 pub const Marker = enum(u8) {
     null = 0xc0,
     false = 0xc2,
@@ -12,10 +18,10 @@ pub const Marker = enum(u8) {
     int64 = 0xd3,
     float32 = 0xca,
     float64 = 0xcb,
-    complex64 = 0xd4, // msgpack: fixext1
-    complex128 = 0xd5, // msgpack: fixext2
+    complex64 = 0xd4,
+    complex128 = 0xd5,
 
-    // small containers
+    // Variable-length formats with a 4-bit length in the first byte.
     fixPos = 0x00,
     fixNeg = 0xe0,
     fixMap = 0x80,
@@ -23,15 +29,15 @@ pub const Marker = enum(u8) {
     fixStr = 0xa0,
     fixExt = 0xd8,
 
-    // large containers
+    // Formats with an explicit length.
     bin8 = 0xc4,
     bin16 = 0xc5,
     bin32 = 0xc6,
-    bin64 = 0xd6, // msgpack: fixext4
+    bin64 = 0xd6,
     ext8 = 0xc7,
     ext16 = 0xc8,
     ext32 = 0xc9,
-    ext64 = 0xd7, // msgpack: fixext8
+    ext64 = 0xd7,
     str8 = 0xd9,
     str16 = 0xda,
     str32 = 0xdb,
@@ -41,61 +47,20 @@ pub const Marker = enum(u8) {
     map32 = 0xdf,
 };
 
+/// Type codes of the extension types the specification defines.
+///
+/// Codes `0` to `127` belong to applications. The negative codes are reserved.
+/// Only codes `-8` to `7` fit in the fixext format.
 pub const ExtMarker = enum(i8) {
     timestamp = -1,
     ap_pos_int = -2,
     ap_neg_int = -3,
     ap_float = -4,
     ap_decimal = -5,
-    bit_array = -6,
     packed_msg = -9,
     deflated_msg = -10,
-    num_1d_arry = -11,
+    num_1d_array = -11,
     num_2d_array = -12,
     num_3d_array = -13,
     num_nd_array = -14,
-};
-
-/// Define all the type tags within msgpackpp
-pub const MarkerValue = union(Marker) {
-    null,
-    false,
-    true,
-    uint8,
-    uint16,
-    uint32,
-    uint64,
-    int8,
-    int16,
-    int32,
-    int64,
-    float32,
-    float64,
-    complex64, // msgpack: fixext1
-    complex128, // msgpack: fixext2
-
-    // small containers
-    fixPos: u7,
-    fixNeg: i5,
-    fixMap: u4,
-    fixArray: u4,
-    fixStr: u5,
-    fixExt,
-
-    // large containers
-    bin8,
-    bin16,
-    bin32,
-    bin64, // msgpack: fixext4
-    ext8,
-    ext16,
-    ext32,
-    ext64, // msgpack: fixext8
-    str8,
-    str16,
-    str32,
-    array16,
-    array32,
-    map16,
-    map32,
 };
