@@ -16,7 +16,7 @@ num_2d_array | -12 | Multi-dimensional Typed Array |
 num_3d_array | -13 | Multi-dimensional Typed Array |
 num_nd_array | -14 | Multi-dimensional Typed Array |
 
-Only the types with id in range -1~8 can be used in the fixext format, therefore only short extension types should be assigned with id -1~8.
+The type of the fixext format is a 4-bit two's complement number, so only the types with id in range -8~7 can be used in it. Therefore only short extension types should be assigned with id -8~7.
 
 In the following of the specs page, the extension headers (ext type bytes like `0xc7`/`0xc8`/`0xc9`/`0xd7`/`0xd8`, and the extension type id) are abbreviated as `header(x)` in the following sections, where x is the type id.
 
@@ -88,7 +88,7 @@ The arbitrary floating point numbers are represented as `mantissa*base^expn`. Th
     |  ext header(-5) |x0yyyyyy|mantissa|   (compact format)
     +========+========+--------+========+
     +========+========+--------+========+========+
-    |  ext header(-4) |x1nnnnnn|  expn  |mantissa|
+    |  ext header(-5) |x1nnnnnn|  expn  |mantissa|
     +========+========+--------+========+========+
 
     where
@@ -96,6 +96,10 @@ The arbitrary floating point numbers are represented as `mantissa*base^expn`. Th
     * yyyyyy is a 6-bit signed integer representing the exponent of the number
     * nnnnnn is a 6-bit unsigned integer representing the byte size of the exponent of the number (the `expn` bytes)
     * mantissa is an arbitrary precision integer in big endian representation.
+
+    Encoders write `expn` as a big-endian two's complement integer without redundant sign bytes, and they leave the leading zero bytes out of the mantissa. Decoders accept both.
+    A value of zero has an empty mantissa. Its sign bit may be set, which keeps a negative zero distinct from a positive one.
+    An ap_float that comes from a binary float has an odd mantissa, so that the same number gives the same bytes whatever the width of the float it came from.
 
 > Some binary float formats like float16(fp16), brainfloat16(bf16), etc. are not included in the specs. The format of these kinds are evolving along the time. Please use user-defined extension types (with type id >= 0) to support these float formats, or convert them to a arbitrary precision representation.
 
@@ -162,11 +166,11 @@ This extension type represents a dense-packed numeric array.
         * complex numbers are composed of two floats with half its size
     * C is the endianess bit: 0=big-endian, 1=little-endian
     * D is the ordering bit: 0=row-major, 1=column-major
-    * EE are two bits representing the size of each dimension length: 00=uint8, 01=uint16, 02=uint32, 03=uint64.
+    * EE are two bits representing the size of each dimension length: 00=uint8, 01=uint16, 10=uint32, 11=uint64.
       For example, when EE=01, for a two-dimensinal array, dim1 and dim2 are all 16-bit unsigned integers.
     * data is the actual binary representation of all the numbers in the multi-dimensional array. 
       The data must be contiguous to enable efficient memory mapping.
 
 Since endianness makes no difference for uint8 and int8, it's forced that uint8 and int8 use the default big-endianess. The type tag combining uint8 and little-endian is representing bool, the type tag combining int8 and the other endianess is reserved.
 
-Note that the bool arrays are always bit-packed. To prevent bit packing, save the array as a uint8 array.
+Note that the bool arrays are always bit-packed, with the first element in the least significant bit of the first byte. Bits past the last element of the last byte are zero. To prevent bit packing, save the array as a uint8 array.

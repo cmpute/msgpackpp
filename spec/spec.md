@@ -102,6 +102,7 @@ Integer      | int format family (positive fixint, negative fixint, int 8/16/32/
 Nil          | nil
 Boolean      | bool format family (false or true)
 Float        | float format family (float 32/64) and apfloat extension family
+Complex      | complex format family (complex 64 or complex 128)
 String       | str format family (fixstr or str 8/16/32)
 Binary       | bin format family (bin 8/16/32/64)
 Array        | array format family (fixarray or array 16/32)
@@ -110,10 +111,15 @@ Extension    | ext format family (fixext or ext 8/16/32/64)
 
 If an object can be represented in multiple possible output formats, serializers SHOULD use the format which represents the data in the smallest number of bytes.
 
-### Recommended behavior for MessagePack compatbile mode
+### Recommended behavior for MessagePack compatible mode
 
-- Serialize complex / bin 64 / ext 64: throw error for old version
-- Serialize fixext: convert to normal ext 8
+Vanilla MessagePack reads the bytes `0xd4` to `0xd8` as other formats, and gives no meaning to the extension types that MessagePack++ defines. Compatible mode writes output that vanilla MessagePack reads completely:
+
+- Serialize complex, bin 64, ext 64, apint, apfloat, apdecimal, typed arrays, and containers: throw error
+- Serialize an int that does not fit the int format family: throw error
+- Serialize a float wider than 64 bits: convert to float 64 when that is exact, throw error otherwise
+- Serialize timestamp: use the MessagePack layout, which is fixext 4 (`0xd6 0xff`), fixext 8 (`0xd7 0xff`), or ext 8
+- Serialize any other fixext: convert to ext 8
 - Serialize other types: same as before
 
 ### File extension
@@ -130,13 +136,15 @@ positive fixint, negative fixint, int 8/16/32/64 and uint 8/16/32/64 | Integer
 nil                                                                  | Nil
 false and true                                                       | Boolean
 float 32/64                                                          | Float
+complex 64 and complex 128                                            | Complex
 fixstr and str 8/16/32                                               | String
 bin 8/16/32/64                                                       | Binary
 fixarray and array 16/32                                             | Array
 fixmap map 16/32                                                     | Map
 fixext and ext 8/16/32/64                                            | Extension
 
-### Recommended behavior for MessagePack compatbile mode
+### Recommended behavior for MessagePack compatible mode
 
-- Deserialize data with type `0xd4`~`0xd8`: throw an error;
+- Deserialize data with bytes `0xd4`, `0xd5`, and `0xd8`: throw an error
+- Deserialize `0xd6` and `0xd7` as fixext 4 and fixext 8, which is what they are in MessagePack, where they hold the 32-bit and 64-bit timestamps
 - Deserialize other types: same as before
