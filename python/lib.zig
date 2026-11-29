@@ -109,11 +109,12 @@ fn checkInterpreter() py.Error!void {
     const running: [*:0]const u8 = @ptrCast(c.Py_GetVersion());
     const built = std.fmt.comptimePrint("{d}.{d}", .{ c.PY_MAJOR_VERSION, c.PY_MINOR_VERSION });
     if (std.mem.startsWith(u8, std.mem.span(running), built)) return;
-    return py.formatErrorPair(c.PyExc_ImportError, "msgpackpp was built for CPython %s, and this is Python %s", built, std.mem.span(running));
+    return py.formatErrorPair(py.dynamic.exc_import_error, "msgpackpp was built for CPython %s, and this is Python %s", built, std.mem.span(running));
 }
 
 fn exec(module: *py.Object) py.Error!void {
     try checkInterpreter();
+    py.initDynamic();
     const state = stateOf(module);
     try exceptions.define(module, state);
     try @import("ext_type.zig").define(module, state);
@@ -259,5 +260,6 @@ const module_def = c.PyModuleDef{
 var definition = module_def;
 
 pub export fn PyInit_msgpackpp() [*c]py.Object {
-    return c.PyModuleDef_Init(&definition);
+    const result = c.PyModuleDef_Init(&definition);
+    return result;
 }

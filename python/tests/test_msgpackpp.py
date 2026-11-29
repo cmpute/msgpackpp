@@ -180,7 +180,8 @@ def test_typed_array_sources():
     with pytest.raises(TypeError, match="can not serialize 'memoryview' object"):
         pack(memoryview(values)[::2])
     assert pack(memoryview(values)[::2], default=list) == pack([1, 3])
-    with pytest.raises(TypeError, match="can not serialize 'ctypes.c_int' object"):
+    # The name of the type differs per platform: c_int is c_long on Windows.
+    with pytest.raises(TypeError, match="can not serialize 'ctypes.c_(int|long)' object"):
         pack(ctypes.c_int(3))
     with pytest.raises(TypeError, match="can not serialize 'array.array' object"):
         pack(values, strict_types=True)

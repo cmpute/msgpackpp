@@ -45,7 +45,7 @@ fn cast(self: [*c]py.Object) *UnpackerObject {
 }
 
 fn stateOf(self: [*c]py.Object) py.Error!*UnpackerState {
-    return cast(self).state orelse py.raise(c.PyExc_RuntimeError, "Unpacker is not initialized");
+    return cast(self).state orelse py.raise(py.dynamic.exc_runtime_error, "Unpacker is not initialized");
 }
 
 /// The state of the module behind an unpacker, which may be of a subclass.
@@ -77,7 +77,7 @@ fn defaultReadSize(limit: usize) usize {
 fn initialize(self: [*c]py.Object, args: [*c]py.Object, kwargs: [*c]py.Object) py.Error!void {
     const object = cast(self);
     if (object.state) |old| {
-        if (old.busy) return py.raise(c.PyExc_RuntimeError, "Unpacker.__init__() cannot be called while unpacking is in progress");
+        if (old.busy) return py.raise(py.dynamic.exc_runtime_error, "Unpacker.__init__() cannot be called while unpacking is in progress");
         old.deinit();
     }
     object.state = null;
@@ -172,7 +172,7 @@ fn fail(state: *UnpackerState, comptime name: []const u8, message: [*:0]const u8
 }
 
 fn stopIteration(message: [*:0]const u8) py.Error {
-    c.PyErr_SetString(c.PyExc_StopIteration, message);
+    c.PyErr_SetString(py.dynamic.exc_stop_iteration, message);
     return error.Python;
 }
 
@@ -185,7 +185,7 @@ fn noMoreData(state: *UnpackerState, iterating: bool) py.Error {
 
 /// Forbids a call while another one is unpacking.
 fn enter(state: *UnpackerState, message: [*:0]const u8) py.Error!void {
-    if (state.busy) return py.raise(c.PyExc_RuntimeError, message);
+    if (state.busy) return py.raise(py.dynamic.exc_runtime_error, message);
     state.busy = true;
 }
 
@@ -221,12 +221,12 @@ fn feed(self: [*c]py.Object, data: *py.Object) py.Error!*py.Object {
     try enter(state, "Unpacker.feed() cannot be called while unpacking is in progress");
     defer state.busy = false;
     if (state.stream.file_like.get() != null) {
-        return py.raise(c.PyExc_AssertionError, "unpacker.feed() is not be able to use with `file_like`.");
+        return py.raise(py.dynamic.exc_assertion_error, "unpacker.feed() is not be able to use with `file_like`.");
     }
     if (c.PyBytes_Check(data) == 0 and c.PyByteArray_Check(data) == 0 and c.PyMemoryView_Check(data) == 0) {
         const name = try py.typeNameOf(data);
         defer py.decref(name);
-        return py.formatError(c.PyExc_TypeError, "a bytes-like object is required, not '%s'", try py.utf8(name));
+        return py.formatError(py.dynamic.exc_type_error, "a bytes-like object is required, not '%s'", try py.utf8(name));
     }
     const chunk = try py.bytesOfAny(data);
     const size = py.sizeOf(chunk) catch |err| {
@@ -407,7 +407,7 @@ fn unpackFunction(module: *py.Object, args: [*c]py.Object, kwargs: [*c]py.Object
     const name: [*:0]const u8 = if (from_file) "unpack" else "unpackb";
     const given = try py.sizeOf(args);
     if (given != 1) {
-        _ = c.PyErr_Format(c.PyExc_TypeError, "%s() takes exactly 1 argument (%d given)", name, @as(c_int, @intCast(given)));
+        _ = c.PyErr_Format(py.dynamic.exc_type_error, "%s() takes exactly 1 argument (%d given)", name, @as(c_int, @intCast(given)));
         return error.Python;
     }
     var source = try py.tupleItem(args, 0);
@@ -421,7 +421,7 @@ fn unpackFunction(module: *py.Object, args: [*c]py.Object, kwargs: [*c]py.Object
     // one-shot call.
     inline for (.{ "file_like", "read_size", "max_buffer_size" }) |stream_option| {
         if (kwargs != null and c.PyDict_GetItemString(kwargs, stream_option) != null) {
-            return py.formatErrorPair(c.PyExc_TypeError, "%s() got an unexpected keyword argument '%s'", name, stream_option);
+            return py.formatErrorPair(py.dynamic.exc_type_error, "%s() got an unexpected keyword argument '%s'", name, stream_option);
         }
     }
     const empty = try py.tupleNew(0);
@@ -436,7 +436,7 @@ fn unpackFunction(module: *py.Object, args: [*c]py.Object, kwargs: [*c]py.Object
     if (c.PyBytes_Check(source) == 0 and c.PyByteArray_Check(source) == 0 and c.PyMemoryView_Check(source) == 0) {
         const type_name = try py.typeNameOf(source);
         defer py.decref(type_name);
-        return py.formatError(c.PyExc_TypeError, "a bytes-like object is required, not '%s'", try py.utf8(type_name));
+        return py.formatError(py.dynamic.exc_type_error, "a bytes-like object is required, not '%s'", try py.utf8(type_name));
     }
     const bytes = try py.bytesOfAny(source);
     defer py.decref(bytes);

@@ -66,7 +66,7 @@ fn truth(value: *py.Object) py.Error!bool {
 pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u8, options: *Options) py.Error!void {
     options.reset();
     const positional = try py.sizeOf(args);
-    if (positional > 1) return py.formatErrorCount(c.PyExc_TypeError, "%s() takes at most 1 positional argument (%d given)", function, @intCast(positional));
+    if (positional > 1) return py.formatErrorCount(py.dynamic.exc_type_error, "%s() takes at most 1 positional argument (%d given)", function, @intCast(positional));
     if (positional == 1) try takeDefault(options, try py.tupleItem(args, 0));
     const keywords = kwargs orelse return;
 
@@ -108,7 +108,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
             }
             options.buf_size = @intCast(size);
         } else {
-            return py.formatErrorPair(c.PyExc_TypeError, "%s() got an unexpected keyword argument '%s'", function, name);
+            return py.formatErrorPair(py.dynamic.exc_type_error, "%s() got an unexpected keyword argument '%s'", function, name);
         }
     }
 }
@@ -420,17 +420,17 @@ fn writeKnown(state: *PackerState, object: *py.Object) (py.Error || error{Unsupp
     // The type says what most values are, and each of these calls costs
     // one comparison instead of a few.
     const type_: *const py.Type = py.typeOf(object);
-    if (type_ == &c.PyLong_Type) {
+    if (type_ == py.dynamic.long_type) {
         try writeExact(state, .int, object);
-    } else if (type_ == &c.PyUnicode_Type) {
+    } else if (type_ == py.dynamic.unicode_type) {
         try writeExact(state, .str, object);
-    } else if (type_ == &c.PyFloat_Type) {
+    } else if (type_ == py.dynamic.float_type) {
         try writeExact(state, .float, object);
-    } else if (type_ == &c.PyBytes_Type) {
+    } else if (type_ == py.dynamic.bytes_type) {
         try writeExact(state, .bytes, object);
-    } else if (type_ == &c.PyList_Type or type_ == &c.PyTuple_Type or type_ == &c.PyDict_Type) {
+    } else if (type_ == py.dynamic.list_type or type_ == py.dynamic.tuple_type or type_ == py.dynamic.dict_type) {
         _ = try open(state, object);
-    } else if (type_ == &c.PyBool_Type) {
+    } else if (type_ == py.dynamic.bool_type) {
         try writeExact(state, .bool, object);
     } else {
         try writeOther(state, object);
@@ -757,7 +757,7 @@ fn isByteView(o: *py.Object) py.Error!bool {
 /// buffer holds what no typed array holds, so that the object is not
 /// written here.
 fn writeBuffer(state: *PackerState, object: *py.Object) py.Error!bool {
-    if (c.PyObject_CheckBuffer(object) == 0) return false;
+    if (!py.checkBuffer(object)) return false;
     if (state.options.strict_types or state.options.compatible_mode) return false;
     var view: py.Buffer = undefined;
     py.getBuffer(object, &view, c.PyBUF_FORMAT | c.PyBUF_STRIDES | c.PyBUF_ND) catch |err| {
@@ -778,8 +778,8 @@ fn writeBuffer(state: *PackerState, object: *py.Object) py.Error!bool {
     // The elements come in the order of the memory, row by row or column
     // by column. What is in no order at all has to be copied, and is left.
     var column_major = false;
-    if (c.PyBuffer_IsContiguous(&view, 'C') == 0) {
-        if (ndim < 2 or c.PyBuffer_IsContiguous(&view, 'F') == 0) return false;
+    if (!py.isContiguous(&view, 'C')) {
+        if (ndim < 2 or !py.isContiguous(&view, 'F')) return false;
         column_major = true;
     }
 
@@ -874,7 +874,7 @@ fn writeBuffer(state: *PackerState, object: *py.Object) py.Error!bool {
 fn writeExtension(state: *PackerState, object: *py.Object) py.Error!bool {
     // What holds a buffer comes first: an array is not a sequence.
     if (try writeBuffer(state, object)) return true;
-    if (py.isA(object, &c.PyComplex_Type)) {
+    if (py.isA(object, py.dynamic.complex_type)) {
         if (state.options.compatible_mode) return false;
         try writeComplex(state, object);
         return true;
@@ -908,12 +908,12 @@ fn cast(self: [*c]py.Object) *PackerObject {
 }
 
 fn stateOf(self: [*c]py.Object) py.Error!*PackerState {
-    return cast(self).state orelse py.raise(c.PyExc_RuntimeError, "Packer is not initialized");
+    return cast(self).state orelse py.raise(py.dynamic.exc_runtime_error, "Packer is not initialized");
 }
 
 /// The packer may not change while its buffer is being viewed.
 fn writable(state: *PackerState) py.Error!void {
-    if (state.exports > 0) return py.raise(c.PyExc_BufferError, "Existing exports of data: Packer cannot be changed");
+    if (state.exports > 0) return py.raise(py.dynamic.exc_buffer_error, "Existing exports of data: Packer cannot be changed");
 }
 
 fn new(class: [*c]py.Object, args: [*c]py.Object, kwargs: [*c]py.Object) callconv(.c) [*c]py.Object {
@@ -984,8 +984,8 @@ fn getbuffer(self: [*c]py.Object, view: *py.Buffer, flags: c_int) callconv(.c) c
 }
 
 fn fillBuffer(self: [*c]py.Object, view: *py.Buffer, flags: c_int) py.Error!void {
-    const state = stateOf(self) catch return py.raise(c.PyExc_BufferError, "Packer is not initialized");
-    if (flags & c.PyBUF_WRITE != 0) return py.raise(c.PyExc_BufferError, "Packer buffer is read-only");
+    const state = stateOf(self) catch return py.raise(py.dynamic.exc_buffer_error, "Packer is not initialized");
+    if (flags & c.PyBUF_WRITE != 0) return py.raise(py.dynamic.exc_buffer_error, "Packer buffer is read-only");
     const written = state.output.written();
     view.* = std.mem.zeroes(py.Buffer);
     view.buf = @constCast(written.ptr);
@@ -1040,10 +1040,10 @@ fn headerCount(size: [*c]py.Object, what: [*:0]const u8) py.Error!usize {
     const value = c.PyLong_AsLongLong(size);
     if (value == -1 and c.PyErr_Occurred() != null) {
         c.PyErr_Clear();
-        return py.formatError(c.PyExc_ValueError, "%s too large", what);
+        return py.formatError(py.dynamic.exc_value_error, "%s too large", what);
     }
-    if (value < 0) return py.formatError(c.PyExc_ValueError, "%s size must be non-negative", what);
-    if (value > std.math.maxInt(u32)) return py.formatError(c.PyExc_ValueError, "%s too large", what);
+    if (value < 0) return py.formatError(py.dynamic.exc_value_error, "%s size must be non-negative", what);
+    if (value > std.math.maxInt(u32)) return py.formatError(py.dynamic.exc_value_error, "%s too large", what);
     return @intCast(value);
 }
 
@@ -1088,7 +1088,7 @@ fn packMapPairs(self: [*c]py.Object, pairs: [*c]py.Object) py.Error!*py.Object {
     if (c.PySequence_Check(pairs) == 0) {
         const name = try py.typeNameOf(pairs);
         defer py.decref(name);
-        return py.formatError(c.PyExc_TypeError, "object of type '%s' has no len()", try py.utf8(name));
+        return py.formatError(py.dynamic.exc_type_error, "object of type '%s' has no len()", try py.utf8(name));
     }
     const items = try py.object(c.PySequence_Fast(pairs, "pairs must be a sequence"));
     defer py.decref(items);
@@ -1225,7 +1225,7 @@ fn packFunction(module: [*c]py.Object, args: [*c]py.Object, kwargs: [*c]py.Objec
     const wanted: usize = if (to_stream) 2 else 1;
     const given = try py.sizeOf(args);
     if (given != wanted) {
-        _ = c.PyErr_Format(c.PyExc_TypeError, "%s() takes exactly %d argument%s (%d given)", name, @as(c_int, @intCast(wanted)), @as([*c]const u8, if (wanted == 1) "" else "s"), @as(c_int, @intCast(given)));
+        _ = c.PyErr_Format(py.dynamic.exc_type_error, "%s() takes exactly %d argument%s (%d given)", name, @as(c_int, @intCast(wanted)), @as([*c]const u8, if (wanted == 1) "" else "s"), @as(c_int, @intCast(given)));
         return error.Python;
     }
     const object = try py.tupleItem(args, 0);

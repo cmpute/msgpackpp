@@ -80,7 +80,7 @@ fn takeHook(hook: *py.Owned, value: *py.Object, name: []const u8) py.Error!void 
         hook.clear();
         return;
     }
-    if (c.PyCallable_Check(value) == 0) return py.formatError(c.PyExc_TypeError, "%s must be a callable.", name);
+    if (c.PyCallable_Check(value) == 0) return py.formatError(py.dynamic.exc_type_error, "%s must be a callable.", name);
     hook.set(value);
 }
 
@@ -96,7 +96,7 @@ fn takeLength(target: *usize, value: *py.Object, function: [*:0]const u8, name: 
     const size = c.PyLong_AsSsize_t(value);
     if (size < 0) {
         if (c.PyErr_Occurred() != null) return error.Python;
-        return py.formatErrorPair(c.PyExc_ValueError, "%s() argument '%s' must be non-negative", function, name);
+        return py.formatErrorPair(py.dynamic.exc_value_error, "%s() argument '%s' must be non-negative", function, name);
     }
     target.* = @intCast(size);
 }
@@ -120,7 +120,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
     options.reset();
     file_like.clear();
     const positional = try py.sizeOf(args);
-    if (positional > 1) return py.formatErrorCount(c.PyExc_TypeError, "%s() takes at most 1 positional argument (%d given)", function, @intCast(positional));
+    if (positional > 1) return py.formatErrorCount(py.dynamic.exc_type_error, "%s() takes at most 1 positional argument (%d given)", function, @intCast(positional));
     if (positional == 1) try takeFile(file_like, try py.tupleItem(args, 0));
     const keywords = kwargs orelse return;
 
@@ -130,7 +130,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
     while (c.PyDict_Next(keywords, &position, &key, &value) != 0) {
         const name = try py.utf8(key);
         if (std.mem.eql(u8, name, "file_like")) {
-            if (positional == 1) return py.formatErrorPair(c.PyExc_TypeError, "%s() got multiple values for argument '%s'", function, name);
+            if (positional == 1) return py.formatErrorPair(py.dynamic.exc_type_error, "%s() got multiple values for argument '%s'", function, name);
             try takeFile(file_like, value);
         } else if (std.mem.eql(u8, name, "read_size")) {
             // The conversion of an int that is not exact is what CPython
@@ -138,7 +138,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
             const size = c.PyLong_AsSsize_t(value);
             if (size < 0) {
                 if (c.PyErr_Occurred() != null) return error.Python;
-                return py.formatErrorPair(c.PyExc_ValueError, "%s() argument '%s' must be non-negative", function, name);
+                return py.formatErrorPair(py.dynamic.exc_value_error, "%s() argument '%s' must be non-negative", function, name);
             }
             options.read_size = @intCast(size);
         } else if (std.mem.eql(u8, name, "use_list")) {
@@ -188,7 +188,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
         } else if (std.mem.eql(u8, name, "max_ext_len")) {
             try takeLength(&options.max_ext_len, value, function, name);
         } else {
-            return py.formatErrorPair(c.PyExc_TypeError, "%s() got an unexpected keyword argument '%s'", function, name);
+            return py.formatErrorPair(py.dynamic.exc_type_error, "%s() got an unexpected keyword argument '%s'", function, name);
         }
     }
 }
@@ -261,7 +261,7 @@ pub const Stream = struct {
             if (c.PyBytes_Check(data) == 0) {
                 const name = try py.typeNameOf(data);
                 defer py.decref(name);
-                return py.formatError(c.PyExc_TypeError, "expected bytes, %s found", try py.utf8(name));
+                return py.formatError(py.dynamic.exc_type_error, "expected bytes, %s found", try py.utf8(name));
             }
             chunk = data;
             py.incref(chunk);
@@ -371,7 +371,7 @@ pub const Decoder = struct {
     /// call that asked for a value reports what is missing.
     fn incomplete(self: *Decoder) Error {
         if (self.stream != null) return error.NoMoreData;
-        return self.fail(c.PyExc_ValueError, "Unpack failed: incomplete input");
+        return self.fail(py.dynamic.exc_value_error, "Unpack failed: incomplete input");
     }
 
     fn raise(self: *Decoder, err: anyerror) Error {
@@ -392,7 +392,7 @@ pub const Decoder = struct {
                     .array => "array",
                     .map => "map",
                 };
-                _ = c.PyErr_Format(c.PyExc_ValueError, "%llu exceeds max_%s_len(%llu)", @as(c_ulonglong, @intCast(long.length)), name, @as(c_ulonglong, @intCast(long.limit)));
+                _ = c.PyErr_Format(py.dynamic.exc_value_error, "%llu exceeds max_%s_len(%llu)", @as(c_ulonglong, @intCast(long.length)), name, @as(c_ulonglong, @intCast(long.limit)));
                 return error.Python;
             },
             error.OutOfMemory => py.fail(error.OutOfMemory),
@@ -567,7 +567,7 @@ pub const Decoder = struct {
         if (self.pending != null) return self.switched();
         try self.endReaders();
         const want: impl.TokenType = if (is_map) .map_begin else .array_begin;
-        const token = (try self.nextTokenIf(want)) orelse return self.fail(c.PyExc_ValueError, "Unexpected type header on stream");
+        const token = (try self.nextTokenIf(want)) orelse return self.fail(py.dynamic.exc_value_error, "Unexpected type header on stream");
         const count: usize = if (is_map) token.map_begin else token.array_begin;
         self.frames.append(py.allocator, .{ .is_map = is_map }) catch return error.OutOfMemory;
         return count;
@@ -613,7 +613,7 @@ pub const Decoder = struct {
         if (c.PyBytes_Check(data) == 0) {
             const name = try py.typeNameOf(data);
             defer py.decref(name);
-            return py.formatError(c.PyExc_TypeError, "expected bytes, %s found", try py.utf8(name));
+            return py.formatError(py.dynamic.exc_type_error, "expected bytes, %s found", try py.utf8(name));
         }
         const bytes = try py.bytesOf(data);
         out.appendSlice(py.allocator, bytes) catch return error.OutOfMemory;
@@ -648,7 +648,7 @@ pub const Decoder = struct {
             .partial_binary => |s| return try self.joined(s, true, .binary),
             .ext, .allocated_ext => |e| return try self.joined(e.data, false, .{ .ext = e.code }),
             .partial_ext => |e| return try self.joined(e.data, true, .{ .ext = e.code }),
-            else => return self.fail(c.PyExc_RuntimeError, "a container token where a value was due"),
+            else => return self.fail(py.dynamic.exc_runtime_error, "a container token where a value was due"),
         }
     }
 
@@ -700,7 +700,7 @@ pub const Decoder = struct {
     /// Ends the container on top of the frames, which its end token says.
     /// The result is its value once it is attached to what holds it.
     fn close(self: *Decoder, is_map: bool) Error!?*py.Object {
-        var frame = self.frames.pop() orelse return self.fail(c.PyExc_RuntimeError, "a container ends that never began");
+        var frame = self.frames.pop() orelse return self.fail(py.dynamic.exc_runtime_error, "a container ends that never began");
         frame.key.clear();
         // A container that a header reader opened hands its values to the
         // caller, so there is nothing to make of it.
@@ -715,7 +715,7 @@ pub const Decoder = struct {
         if (c.PyUnicode_Check(key) != 0 or c.PyBytes_Check(key) != 0) return;
         const name = try py.typeNameOf(key);
         defer py.decref(name);
-        return py.formatError(c.PyExc_ValueError, "%s is not allowed for map key when strict_map_key=True", try py.utf8(name));
+        return py.formatError(py.dynamic.exc_value_error, "%s is not allowed for map key when strict_map_key=True", try py.utf8(name));
     }
 
     /// The value of a finished array, after `list_hook`.
@@ -888,7 +888,7 @@ pub const Decoder = struct {
     /// The `Decimal` of an ap_decimal. Its digits are the ones on the
     /// wire, trailing zeros included.
     fn decimalValue(self: *Decoder, data: []const u8) Error!*py.Object {
-        const decoded = ext.ApDecimal.decode(data) orelse return self.fail(c.PyExc_ValueError, "Invalid ap_decimal");
+        const decoded = ext.ApDecimal.decode(data) orelse return self.fail(py.dynamic.exc_value_error, "Invalid ap_decimal");
         // The text form, like "-12345E-2", is exact in `Decimal`, keeps the
         // digits as they are, and takes one call instead of one per digit.
         const digits = try decimalString(decoded.mantissa);
@@ -905,7 +905,7 @@ pub const Decoder = struct {
 
     /// The `Fraction` of an ap_float: the mantissa times 2 to the exponent.
     fn fractionValue(self: *Decoder, data: []const u8) Error!*py.Object {
-        const decoded = ext.ApFloat.decode(data) orelse return self.fail(c.PyExc_ValueError, "Invalid ap_float");
+        const decoded = ext.ApFloat.decode(data) orelse return self.fail(py.dynamic.exc_value_error, "Invalid ap_float");
         var mantissa = try py.intFromBytes(decoded.mantissa);
         defer py.decref(mantissa);
         if (decoded.negative) {
@@ -927,12 +927,12 @@ pub const Decoder = struct {
 
     /// The message that a packed_msg or deflated_msg extension holds.
     fn messageValue(self: *Decoder, data: []const u8, deflated: bool) Error!*py.Object {
-        if (self.nesting >= max_nesting) return self.fail(c.PyExc_ValueError, "packed messages are nested too deeply");
+        if (self.nesting >= max_nesting) return self.fail(py.dynamic.exc_value_error, "packed messages are nested too deeply");
         var plain: []const u8 = data;
         if (deflated) {
             plain = ext.inflate(py.allocator, data) catch |err| {
                 if (err == error.OutOfMemory) return py.fail(error.OutOfMemory);
-                return self.fail(c.PyExc_ValueError, "Invalid deflated_msg");
+                return self.fail(py.dynamic.exc_value_error, "Invalid deflated_msg");
             };
         }
         defer if (deflated) py.allocator.free(plain);
@@ -941,7 +941,7 @@ pub const Decoder = struct {
 
     /// A timestamp, in the form that the timestamp option asks for.
     fn timestampValue(self: *Decoder, data: []const u8) Error!*py.Object {
-        const decoded = ext.Timestamp.decode(data) orelse return self.fail(c.PyExc_ValueError, "Invalid Timestamp");
+        const decoded = ext.Timestamp.decode(data) orelse return self.fail(py.dynamic.exc_value_error, "Invalid Timestamp");
         const seconds = try py.intFrom(decoded.seconds);
         defer py.decref(seconds);
         switch (self.options.timestamp) {
@@ -965,7 +965,7 @@ pub const Decoder = struct {
     /// A typed array as lists by its dimensions, or with `array.array` at
     /// the innermost dimension.
     fn typedArrayValue(self: *Decoder, code: i8, data: []const u8) Error!*py.Object {
-        const header = ext.TypedArrayHeader.decode(code, data) orelse return self.fail(c.PyExc_ValueError, "Invalid typed array");
+        const header = ext.TypedArrayHeader.decode(code, data) orelse return self.fail(py.dynamic.exc_value_error, "Invalid typed array");
         const flat_list = try self.elements(header);
         defer py.decref(flat_list);
 
@@ -1109,7 +1109,7 @@ pub const Decoder = struct {
     fn flat(self: *Decoder, comptime T: type, header: ext.TypedArrayHeader) Error!*py.Object {
         const items = impl.decodeElements(T, header, py.allocator) catch |err| {
             if (err == error.OutOfMemory) return py.fail(error.OutOfMemory);
-            return self.fail(c.PyExc_ValueError, "Invalid typed array");
+            return self.fail(py.dynamic.exc_value_error, "Invalid typed array");
         };
         defer py.allocator.free(items);
         const list = try py.listNew(items.len);

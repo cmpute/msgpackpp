@@ -77,13 +77,29 @@ pub fn build(b: *std.Build) !void {
         .macos, .tvos, .watchos, .visionos, .ios => library.linker_allow_shlib_undefined = true,
         // On Windows the import library of the interpreter resolves the C
         // API at build time, and its DLL has the symbols at load.
-        .windows => {
-            const libs_dir = b.option([]const u8, "python-libs-dir", "The directory that holds the import library of the interpreter") orelse {
-                python_step.dependOn(&b.addFail("a build for Windows needs -Dpython-libs-dir=<the directory of pythonXY.lib>").step);
-                return;
-            };
-            extension.addLibraryPath(.{ .cwd_relative = libs_dir });
-            extension.linkSystemLibrary(b.option([]const u8, "python-lib-name", "The name of the import library, pythonXY, without the extension") orelse "python3", .{});
+        .windows => switch (api) {
+            // The limited flavor imports only the stable ABI, and must not
+            // link pythonXY.lib: a .pyd that imports python312.dll fails to
+            // load into any other CPython. Its import library is generated
+            // from the checked-in definition of the symbols it needs.
+            .limited => {
+                const def_file = b.addWriteFiles().addCopyFile(b.path("python/python3.def"), "python3.def");
+                const dlltool = b.addSystemCommand(&.{ b.graph.zig_exe, "dlltool", "-m", "i386:x86-64", "-d" });
+                dlltool.addFileArg(def_file);
+                dlltool.addArg("-l");
+                const import_lib = dlltool.addOutputFileArg("python3.lib");
+                extension.addObjectFile(import_lib);
+            },
+            // The full flavor serves this interpreter alone, and links its
+            // own import library.
+            .full => {
+                const libs_dir = b.option([]const u8, "python-libs-dir", "The directory that holds the import library of the interpreter") orelse {
+                    python_step.dependOn(&b.addFail("a build for Windows needs -Dpython-libs-dir=<the directory of pythonXY.lib>").step);
+                    return;
+                };
+                extension.addLibraryPath(.{ .cwd_relative = libs_dir });
+                extension.linkSystemLibrary(b.option([]const u8, "python-lib-name", "The name of the import library, pythonXY, without the extension") orelse "python3", .{});
+            },
         },
         else => {},
     }

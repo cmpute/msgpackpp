@@ -342,6 +342,28 @@ The limited API makes one file for every interpreter, at the price that every ac
 - **Two wheels, and pip picks.** `MSGPACKPP_PYTHON_API=full` makes `setup.py` build the whole-API flavor and tag it `cp312-cp312`. Published next to the `cp310-abi3` wheel, pip gives CPython 3.12 the one of its own and every other interpreter the `abi3` one, by the order of its tags; checked with the two in one directory. The file names let both sit side by side too, and the interpreter takes its own.
 - **What it buys**, ReleaseSafe on the same machine: packing 10 to 16% faster on the probed work and 28% on a list of tuples; unpacking 4% on the records, 10 to 15% on ints, 17% on a typed array into lists, nothing on strings. The numbers are in `python/README.md`.
 
+### The buffer protocol on Windows for the limited flavor
+
+Decided 2026-11-29, while getting CI green.
+
+The three functions of the buffer protocol (`PyObject_GetBuffer`,
+`PyBuffer_IsContiguous`, `PyBuffer_Release`, plus `PyObject_CheckBuffer`)
+joined the limited API in 3.11, and `python3.dll` of a 3.10 installation
+does not forward them. A Windows .pyd that imports them fails to load on
+3.10 with `DLL load failed`, while Linux resolves everything at load time
+from whatever libpython is in the process.
+
+The limited flavor on Windows resolves the four functions from the
+running interpreter at startup (`sysconfig.PYTHONDLL` names the DLL,
+`GetModuleHandleA` and `GetProcAddress` fetch them); before resolution
+and when they are missing, the buffer protocol reports `BufferError`.
+Everywhere else, and in the full flavor, they bind at load time as
+before. The limited flavor links `python3.dll` through an import library
+that the build generates from the checked-in `python/python3.def` (the
+symbols of the stable ABI that the module imports); the full flavor
+links `pythonXY.lib` from the interpreter's `libs/` directory as
+before.
+
 ### Known issue: a small `None` deficit on 3.10 and 3.11
 
 Found 2026-11-29, chasing the memory tests under Python 3.11.

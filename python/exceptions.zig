@@ -45,7 +45,7 @@ fn makeClass(name: [*:0]const u8, bases: []const *py.Object, doc: ?[*:0]const u8
         py.incref(base);
         _ = c.PyTuple_SetItem(bases_tuple, @intCast(i), base);
     }
-    return py.call(py.asObject(&c.PyType_Type), .{ name_object, bases_tuple, dict });
+    return py.call(py.asObject(py.dynamic.type_type), .{ name_object, bases_tuple, dict });
 }
 
 fn builtin(name: [*:0]const u8) py.Error!*py.Object {
@@ -59,7 +59,7 @@ fn builtin(name: [*:0]const u8) py.Error!*py.Object {
 pub fn define(module: *py.Object, state: *State) py.Error!void {
     const exception = try builtin("Exception");
     defer py.decref(exception);
-    const value_error = c.PyExc_ValueError;
+    const value_error = py.dynamic.exc_value_error;
     const unpack_exception = &state.unpack_exception;
 
     unpack_exception.take(try makeClass("UnpackException", &.{exception}, "Base class for some exceptions raised while unpacking."));
@@ -80,7 +80,7 @@ pub fn define(module: *py.Object, state: *State) py.Error!void {
     // The names msgpack has for the builtins it raises while packing.
     try py.status(c.PyModule_AddObjectRef(submodule, "PackException", exception));
     try py.status(c.PyModule_AddObjectRef(submodule, "PackValueError", value_error));
-    try py.status(c.PyModule_AddObjectRef(submodule, "PackOverflowError", c.PyExc_OverflowError));
+    try py.status(c.PyModule_AddObjectRef(submodule, "PackOverflowError", py.dynamic.exc_overflow_error));
     try py.status(c.PyModule_AddObjectRef(submodule, "UnpackValueError", value_error));
 
     // `import msgpackpp.exceptions` finds the submodule through sys.modules.
@@ -92,7 +92,7 @@ pub fn define(module: *py.Object, state: *State) py.Error!void {
     try py.status(c.PyModule_AddObjectRef(module, "exceptions", submodule));
     try py.status(c.PyModule_AddObjectRef(module, "PackException", exception));
     try py.status(c.PyModule_AddObjectRef(module, "PackValueError", value_error));
-    try py.status(c.PyModule_AddObjectRef(module, "PackOverflowError", c.PyExc_OverflowError));
+    try py.status(c.PyModule_AddObjectRef(module, "PackOverflowError", py.dynamic.exc_overflow_error));
     try py.status(c.PyModule_AddObjectRef(module, "UnpackValueError", value_error));
     try py.status(c.PyModule_AddObjectRef(module, "UnpackException", unpack_exception.get().?));
     try py.status(c.PyModule_AddObjectRef(module, "BufferFull", state.buffer_full.get().?));
