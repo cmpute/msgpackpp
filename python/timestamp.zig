@@ -48,7 +48,7 @@ pub fn create(class: *py.Type, seconds: *py.Object, nanoseconds: u32) py.Error!*
     const instance = try py.object(c.PyType_GenericNew(class, null, null));
     const timestamp = cast(instance);
     timestamp.seconds = seconds;
-    c.Py_IncRef(seconds);
+    py.incref(seconds);
     timestamp.nanoseconds = nanoseconds;
     return instance;
 }
@@ -114,7 +114,7 @@ fn dealloc(self: [*c]py.Object) callconv(.c) void {
 
 fn getSeconds(self: [*c]py.Object, _: ?*anyopaque) callconv(.c) [*c]py.Object {
     const seconds = cast(self).seconds orelse py.none();
-    c.Py_IncRef(seconds);
+    py.incref(seconds);
     return seconds;
 }
 
@@ -133,7 +133,7 @@ fn setSeconds(self: [*c]py.Object, value: [*c]py.Object, _: ?*anyopaque) callcon
         return -1;
     };
     if (seconds != timestamp.seconds) {
-        c.Py_IncRef(seconds);
+        py.incref(seconds);
         py.decrefOpt(timestamp.seconds);
         timestamp.seconds = seconds;
     }

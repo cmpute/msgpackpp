@@ -267,8 +267,10 @@ zig build python -Dpython-include="$(python3 -c 'import sysconfig; print(sysconf
 ```
 
 The result is `zig-out/python/msgpackpp.abi3.so`, built for the limited API,
-so one file serves every CPython from 3.10 on. `python/README.md` has the
-type tables, the options, and what differs from `msgpack`; `python/tests/`
+so one file serves every CPython from 3.10 on. With `-Dpython-api=full` the
+same source builds with the whole API of one CPython, which is faster and
+serves that CPython alone. `python/README.md` has the type tables, the
+options, the two builds, and what differs from `msgpack`; `python/tests/`
 holds the tests, which `pip install ./python` runs `zig build` for a wheel.
 
 ## Limits

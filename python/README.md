@@ -18,7 +18,18 @@ The result is `zig-out/python/msgpackpp.abi3.so` (or `msgpackpp.pyd` on Windows)
 pip install ./python
 ```
 
-`pip` runs the same `zig build` through `setup.py`, with the `ziglang` package pinned in `pyproject.toml`.
+`pip` runs the same `zig build` through `setup.py`, with the `ziglang` package pinned to 0.17.1 in `pyproject.toml`. The package itself declares `minimum_zig_version = "0.17.0"` and builds with either.
+
+There is a second, faster build from the same source, with the whole API of one CPython. It reads the objects directly where the limited API makes a call, and it serves that CPython alone:
+
+```sh
+zig build python -Dpython-api=full \
+    -Dpython-include="$(python3.12 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')" \
+    -Dpython-ext-suffix="$(python3.12 -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
+MSGPACKPP_PYTHON_API=full pip install ./python
+```
+
+The file takes the name the interpreter looks for, `msgpackpp.cpython-312-x86_64-linux-gnu.so`, so that it can sit next to the `abi3` one and the interpreter takes its own. The wheel is `cp312-cp312`; published next to the `cp310-abi3` one, pip gives every interpreter the one for it, and only the interpreters without a build of their own take the `abi3` wheel. A build with the whole API refuses to load into another CPython, with an `ImportError` that says which one it was built for.
 
 Usage
 -----
@@ -166,6 +177,27 @@ What differs from `msgpack`
 - The depth limit is 1024 containers in both directions, as in `msgpack` 1.2.4.
 - The name of a type in `can not serialize 'x' object` is qualified as CPython qualifies it, with the module for the types of CPython: `datetime.date`, `decimal.Decimal`.
 
+The two builds
+---------------
+
+The limited API is the same from 3.10 on, and one file serves them all: for every value, the type, the items of a list, and the reference counts go through functions, because the layout of the objects is not known to the build. With the whole API of one interpreter, the macros of CPython read the fields themselves, which is what the hot paths use: the items of lists and tuples, the place of a list item, the length of a sequence, a float, the bytes of a `bytes`, and a reference count. Everything else, like `PyLong_FromLongLong` and `PyUnicode_DecodeUTF8`, is a function in both.
+
+The same source makes both. `py.zig` is the one layer that knows the C API, and it tells the two apart by whether the translated headers have the macros (`@hasDecl(c, "PyList_GET_ITEM")`); nothing else in the module changes. ReleaseSafe, the best of a few runs on one machine:
+
+| Work | limited API | whole API | Gain |
+|---|---:|---:|---:|
+| pack 2000 records | 1.95 ms | 1.64 ms | 16% |
+| unpack the same | 2.64 ms | 2.54 ms | 4% |
+| pack 39000 fixints | 0.90 ms | 0.78 ms | 13% |
+| unpack the same | 0.48 ms | 0.41 ms | 15% |
+| pack 20000 floats | 0.49 ms | 0.41 ms | 15% |
+| unpack the same | 0.42 ms | 0.39 ms | 7% |
+| pack 5000 tuples of five | 0.75 ms | 0.54 ms | 28% |
+| unpack 50000 doubles into lists | 0.95 ms | 0.79 ms | 17% |
+| unpack 5000 strings | 0.20 ms | 0.20 ms | 0% |
+
+`msgpackpp._full_api` says which one is loaded. In the repository, `.github/workflows/python.yml` builds both on every platform with a runner and tests each with the Python it serves.
+
 Debug builds
 ------------
 
@@ -179,4 +211,4 @@ cd python
 python -m pytest
 ```
 
-The tests take the module from `zig-out/python` at the root of the repository, or from `MSGPACKPP_PATH`. Where `msgpack` is installed, the same bytes go through both modules and have to give the same value or the same exception; without it, those tests skip.
+The tests take the module from `zig-out/python` at the root of the repository, or from `MSGPACKPP_PATH`; an installed one is found on its own. Where `msgpack` is installed, the same bytes go through both modules and have to give the same value or the same exception; without it, those tests skip. They run the same on a build with the whole API, where the reference counts are the macros of CPython.

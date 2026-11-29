@@ -32,7 +32,7 @@ pub fn create(type_: *py.Type, code: i8, data: *py.Object) py.Error!*py.Object {
     const ext = cast(instance);
     ext.code = code;
     ext.data = data;
-    c.Py_IncRef(data);
+    py.incref(data);
     return instance;
 }
 
@@ -91,7 +91,7 @@ fn getCode(self: [*c]py.Object, _: ?*anyopaque) callconv(.c) [*c]py.Object {
 
 fn getData(self: [*c]py.Object, _: ?*anyopaque) callconv(.c) [*c]py.Object {
     const data = cast(self).data.?;
-    c.Py_IncRef(data);
+    py.incref(data);
     return data;
 }
 
@@ -112,7 +112,7 @@ fn setData(self: [*c]py.Object, value: [*c]py.Object, _: ?*anyopaque) callconv(.
         return -1;
     };
     const ext = cast(self);
-    c.Py_IncRef(data);
+    py.incref(data);
     py.decrefOpt(ext.data);
     ext.data = data;
     return 0;

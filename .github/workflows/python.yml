@@ -1,0 +1,97 @@
+name: Python
+
+# The extension is built in two flavors from the one source, for every
+# platform that has a runner, and each flavor is tested with the Python it
+# serves: the wheel with the limited API with CPython 3.10 to 3.13, and the
+# wheel with the whole API, which is faster, with the one it was built for.
+# The wheels are artifacts of the run, by flavor and platform.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Zig, as the package pip installs: the version the sources are written for.
+  ZIG: "0.17.1"
+  # The interpreter whose headers are read. The limited API is the same from
+  # 3.10 on; the whole API is that of this version, and its wheel says so.
+  PYTHON: "3.12"
+
+jobs:
+  zig:
+    name: Zig tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON }}
+      - run: python -m pip install "ziglang==$ZIG"
+      - run: python -m ziglang fmt --check .
+      - run: python -m ziglang build test -Doptimize=Debug
+      - run: python -m ziglang build test -Doptimize=ReleaseSafe
+
+  wheels:
+    name: wheel ${{ matrix.api }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        api: [limited, full]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON }}
+      - run: python -m pip install "ziglang==$ZIG" setuptools wheel
+      - run: python -m pip wheel ./python --no-build-isolation --no-deps -w dist
+        env:
+          MSGPACKPP_PYTHON_API: ${{ matrix.api }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.api }}-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  tests:
+    name: test ${{ matrix.python }} on ${{ matrix.os }}
+    needs: wheels
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-limited-${{ matrix.os }}
+          path: dist/limited
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-full-${{ matrix.os }}
+          path: dist/full
+      - run: python -m pip install pytest msgpack
+      # pip takes the wheel for the interpreter at hand. On any Python but
+      # the one the full wheel was built for, that is the one with the
+      # limited API.
+      - name: The wheel with the limited API, on every Python
+        run: python -m pip install --no-index --find-links dist/limited msgpackpp
+      - run: python -c "import msgpackpp; assert not msgpackpp._full_api, msgpackpp.__file__"
+      - run: python -m pytest python/tests -q
+      - name: The wheel with the whole API, on the Python it was built for
+        if: matrix.python == env.PYTHON
+        run: |
+          python -m pip install --no-index --find-links dist/full --force-reinstall --no-deps msgpackpp
+          python -c "import msgpackpp; assert msgpackpp._full_api, msgpackpp.__file__"
+          python -m pytest python/tests -q

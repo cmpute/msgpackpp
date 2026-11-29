@@ -40,11 +40,23 @@ pub fn build(b: *std.Build) !void {
         python_step.dependOn(&b.addFail("the python step needs -Dpython-include=<the directory of Python.h>").step);
         return;
     };
+    // The limited API makes one file for every CPython from 3.10 on. The
+    // whole API of the interpreter whose headers are given reads the objects
+    // directly, which is faster, and serves that CPython alone.
+    const Api = enum { limited, full };
+    const api = b.option(Api, "python-api", "limited: one file for every CPython from 3.10 on. full: the whole API of the interpreter whose headers are given, which is faster and serves that CPython alone") orelse .limited;
     const cpython = b.addTranslateC(.{
-        .root_source_file = b.path("python/python.h"),
+        .root_source_file = b.path(switch (api) {
+            .limited => "python/python.h",
+            .full => "python/python_full.h",
+        }),
         .target = target,
         .optimize = .ReleaseFast,
     });
+    if (api == .full) {
+        // The translator reads this `assert.h` before the one of the system.
+        cpython.addIncludePath(.{ .cwd_relative = "python/shim" });
+    }
     cpython.addIncludePath(.{ .cwd_relative = python_include });
     const extension = b.createModule(.{
         .root_source_file = b.path("python/lib.zig"),
@@ -57,7 +69,14 @@ pub fn build(b: *std.Build) !void {
         },
     });
     const library = b.addLibrary(.{ .linkage = .dynamic, .name = "msgpackpp", .root_module = extension });
-    const filename = if (target.result.os.tag == .windows) "msgpackpp.pyd" else "msgpackpp.abi3.so";
+    const filename = switch (api) {
+        .limited => if (target.result.os.tag == .windows) "msgpackpp.pyd" else "msgpackpp.abi3.so",
+        // The name the interpreter looks for, which tells its version.
+        .full => b.fmt("msgpackpp{s}", .{b.option([]const u8, "python-ext-suffix", "The EXT_SUFFIX of the interpreter that a build with -Dpython-api=full is for") orelse {
+            python_step.dependOn(&b.addFail("a build with -Dpython-api=full needs -Dpython-ext-suffix=<the EXT_SUFFIX of its interpreter>").step);
+            return;
+        }}),
+    };
     const install = b.addInstallArtifact(library, .{
         .dest_dir = .{ .override = .{ .custom = "python" } },
         .dest_sub_path = filename,

@@ -278,7 +278,7 @@ fn open(state: *PackerState, object: *py.Object) py.Error!bool {
     const is_dict = !is_list and !is_tuple and c.PyDict_Check(object) != 0 and (!strict or c.PyDict_CheckExact(object) != 0);
     if (!is_list and !is_tuple and !is_dict) return false;
     // The size of the dict itself, not what a subclass says.
-    const count: usize = if (is_dict) @intCast(c.PyDict_Size(object)) else try py.sizeOf(object);
+    const count: usize = if (is_dict) @intCast(c.PyDict_Size(object)) else try py.lengthOf(object);
 
     if (tooDeep(state)) return py.valueError("recursion limit exceeded.");
     try reserveRecord(state);
@@ -292,7 +292,7 @@ fn open(state: *PackerState, object: *py.Object) py.Error!bool {
     state.work.append(py.allocator, .{ .close = .{ .kind = if (is_dict) .map else .array, .scope = scope } }) catch return error.OutOfMemory;
     if (!is_dict) {
         // What comes first is written first, so it goes on the stack last.
-        c.Py_IncRef(object);
+        py.incref(object);
         state.scopes.append(py.allocator, object) catch return error.OutOfMemory;
         var i = count;
         while (i > 0) {
@@ -310,8 +310,8 @@ fn open(state: *PackerState, object: *py.Object) py.Error!bool {
     var value: [*c]py.Object = null;
     var i: usize = 0;
     while (c.PyDict_Next(object, &position, &key, &value) != 0) : (i += 1) {
-        c.Py_IncRef(key);
-        c.Py_IncRef(value);
+        py.incref(key);
+        py.incref(value);
         // Within a pair the key goes on top, so that it is written first.
         items[2 * i] = .{ .owned = @ptrCast(value) };
         items[2 * i + 1] = .{ .owned = @ptrCast(key) };
@@ -383,8 +383,7 @@ fn writeExact(state: *PackerState, comptime kind: enum { int, float, str, bytes,
     switch (kind) {
         .int => try writeInt(state, object),
         .float => {
-            const value = c.PyFloat_AsDouble(object);
-            if (value == -1 and c.PyErr_Occurred() != null) return error.Python;
+            const value = try py.floatAs(object);
             if (state.options.use_single_float) {
                 stream.write(@as(f32, @floatCast(value))) catch |err| return raise(err);
             } else {
@@ -522,7 +521,7 @@ fn intFromDigits(digits: *py.Object, count: usize) py.Error!*py.Object {
         defer py.decref(part);
         if (!started) {
             value = part;
-            c.Py_IncRef(value);
+            py.incref(value);
             started = true;
             continue;
         }
@@ -611,7 +610,7 @@ fn writeFraction(state: *PackerState, object: *py.Object) py.Error!void {
     const negative = try py.less(numerator, zero);
     // The magnitude is owned from here on, whatever it is.
     var magnitude: *py.Object = if (negative) try py.absolute(numerator) else numerator;
-    if (!negative) c.Py_IncRef(magnitude);
+    if (!negative) py.incref(magnitude);
     defer py.decref(magnitude);
 
     // The exponent is the logarithm of the denominator, if the denominator
@@ -989,7 +988,7 @@ fn fillBuffer(self: [*c]py.Object, view: *py.Buffer, flags: c_int) py.Error!void
     view.* = std.mem.zeroes(py.Buffer);
     view.buf = @constCast(written.ptr);
     view.obj = self;
-    c.Py_IncRef(self);
+    py.incref(self);
     view.len = @intCast(written.len);
     view.itemsize = 1;
     view.readonly = 1;

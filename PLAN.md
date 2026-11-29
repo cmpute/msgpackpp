@@ -13,7 +13,7 @@ Line numbers refer to commit `c5014d6`. The findings of the review on 2026-11-29
 
 **Status 2026-11-29: Goal 1 is implemented and reviewed; Goal 2 is implemented.**
 
-- The Zig package is the root of this repository, so that `zig fetch` can take a release of it. It builds on Zig 0.17.0 and has 91 tests, which pass in Debug, ReleaseSafe, ReleaseFast and ReleaseSmall and for 32-bit x86. They cover every format, both feeding modes of the scanner, the limits, the errors, and round trips of every supported type.
+- The Zig package is the root of this repository, so that `zig fetch` can take a release of it. It builds on Zig 0.17.0 and 0.17.1 and has 91 tests, which pass in Debug, ReleaseSafe, ReleaseFast and ReleaseSmall and for 32-bit x86. They cover every format, both feeding modes of the scanner, the limits, the errors, and round trips of every supported type.
 - The serializer and the deserializer are both complete for the formats and extension types the specification defines. Details are in `README.md`. `zig build bench` times the hot paths.
 - A review on 2026-11-29 found 15 defects in Goal 1, all fixed, and four optimizations, all measured. See [Review of Goal 1](#review-of-goal-1).
 - The Python wrapper is one shared library in `python/*.zig`, built by `zig build python`, that takes the place of `msgpack`: the same names, options, exceptions, and bytes for MessagePack, and Python values for every format of MessagePack++. It has 158 tests in `python/tests/` and builds as a `cp310-abi3` wheel. See [Goal 2: Python wrapper](#goal-2-python-wrapper) and `python/README.md`.
@@ -165,7 +165,8 @@ The old skeleton in `python/` did not build and crashed the interpreter on mappi
 - The formats of MessagePack are byte-identical to `msgpack.packb`, and the errors have the names and texts of msgpack. The stream of an `Unpacker` follows msgpack through some 110 probed scenarios: input byte by byte, files that return short reads, header readers at the end of their container, skipped keys, `read_bytes` across pieces, hooks that raise, `BufferFull`, a bad byte that stays, and subclasses.
 - The formats of MessagePack++ have Python values both ways: ints of any size, `Decimal` and `Fraction` exactly, `complex`, typed arrays from `array.array` and any contiguous buffer with a format (1 to 4 dimensions, either byte order, bit-packed booleans, column-major), `datetime` with `datetime=True`, and packed and deflated messages, which decode to the message inside.
 - `python/tests/` holds 158 pytest cases. Where `msgpack` is installed, the same bytes go through both modules and have to give the same value or the same exception; those cases skip otherwise. Every case also checks that the refcounts of the objects the module touches do not move, and in a Debug build, that every block of the module's allocator is freed (`_live_allocations()`).
-- `pip install ./python` builds the library through `setup.py` with `ziglang==0.17.0` from PyPI and packs it as a `cp310-abi3` wheel.
+- `pip install ./python` builds the library through `setup.py` with `ziglang==0.17.1` from PyPI and packs it as a `cp310-abi3` wheel. With `MSGPACKPP_PYTHON_API=full` it builds with the whole API of the interpreter at hand instead, a `cp3XY-cp3XY` wheel that is faster and serves that CPython alone; see [A build with the whole API of one CPython](#a-build-with-the-whole-api-of-one-cpython).
+- `.github/workflows/python.yml` runs the Zig tests, builds both wheels on Linux x86-64 and arm64, macOS, and Windows, and tests the `abi3` wheel with CPython 3.10 to 3.13 and the other with the one it was built for.
 
 ### Findings while implementing
 
@@ -196,7 +197,7 @@ ReleaseSafe, on the documents of the `bench.py` probe, each the best of several 
 
 The wrapper started at 3.3× slower on the records when packing and 1.6× when unpacking. What closed most of it: the packer dispatches on the pointer of the type before anything else and reads a dict in place with `PyDict_Next` instead of `PyDict_Items`; a `str` is read through `PyUnicode_AsUTF8AndSize`, which is the UTF-8 that CPython keeps; the decoder makes lists with their room and hands each element over with `PyList_SetItem`; and the scanner has a fixint path that reads one byte, which took a fixint from 3.0 to 1.3 ns in `zig build bench`.
 
-What remains is the price of the limited API, where every `PyList_SetItem`, `PyLong_Check`, and reference count is a call and not an inline macro, as [Python ABI](#python-abi) expected. A second build without the limit is the way to close it, when that matters.
+What remains is the price of the limited API, where every `PyList_SetItem`, `PyLong_Check`, and reference count is a call and not an inline macro, as [Python ABI](#python-abi) expected. The second build, with the whole API of one CPython, takes that price off: packing 10 to 16% faster on the same work (28% on a list of tuples), unpacking 4% on the records, 15% on fixints, and 17% on a typed array into lists, with strings where they were. It is measured in [the README of the wrapper](python/README.md#the-two-builds).
 
 ## Spec gaps that block a reference implementation
 
@@ -294,7 +295,7 @@ Everything is written in Zig and ships as a single shared object. `ExtType`, `Ti
 
 Decided 2026-11-28.
 
-The wrapper uses the limited API with `Py_LIMITED_API = 0x030A0000` (abi3), so one wheel per platform serves Python 3.10 and later. The C-API functions checked are all declared for the limited API in the 3.12 headers. Per-element type checks and reference counting then go through functions instead of macros, which is slower. If the benchmark shows a real gap, a second build without the limit can be added.
+The wrapper uses the limited API with `Py_LIMITED_API = 0x030A0000` (abi3), so one wheel per platform serves Python 3.10 and later. A second build with the whole API of one CPython came later, for speed: [A build with the whole API of one CPython](#a-build-with-the-whole-api-of-one-cpython). The C-API functions checked are all declared for the limited API in the 3.12 headers. Per-element type checks and reference counting then go through functions instead of macros, which is slower. If the benchmark shows a real gap, a second build without the limit can be added.
 
 ### Typed arrays on the Python side
 
@@ -328,6 +329,19 @@ Decided 2026-11-29. These follow from the decisions above, or fill in what the c
 - **Python classes made in the module** (the exceptions, `ExtType`, `Timestamp`) are heap types that keep their module in a class attribute, because `PyType_GetModuleState` fails for a subclass made in Python.
 - **The name in `can not serialize`** is the one CPython uses, with the module for the types of CPython: `datetime.date`, `decimal.Decimal`, `array.array`. For a class made in Python it is `module.Class`, where CPython says `Class`.
 
+### A build with the whole API of one CPython
+
+Decided 2026-11-29.
+
+The limited API makes one file for every interpreter, at the price that every access to an object is a call. The second build reads the whole API of one interpreter instead, and the macros of CPython read the fields themselves.
+
+- **The same source makes both.** `zig build python` takes `-Dpython-api=limited` (the default) or `full`. With `full`, `python/python_full.h` is translated without `Py_LIMITED_API`, and the file takes the interpreter's own `EXT_SUFFIX` from `-Dpython-ext-suffix`. `py.zig` is the one layer that knows the C API; it tells the two apart with `@hasDecl(c, "PyList_GET_ITEM")`, and some ten helpers of the hot paths have a form for each: the items of a list and a tuple, the place of a list item, the length of a sequence, a float, the bytes of a `bytes`, and a reference count. The rest of the module does not change.
+- **Nothing is written by hand about the layout of an object.** `translate-c` turns the macros into functions with bodies, as the headers of that interpreter have them, so a build for 3.13 or a free-threaded one would read the right fields by construction. The two things the translator does not get right are in `py.zig`: `PyTuple_GET_ITEM` indexes a flexible array that it declares with one element, so the items are read through a many-pointer, and the `assert` of glibc does not translate, so `python/shim/assert.h` stands in for it, a no-op as the real one is with `NDEBUG`.
+- **What is not done:** the data of a `str`. `PyASCIIObject` has a bit-field, which the translator makes opaque, so an ASCII fast path would need an offset by hand. A prototype of that crashed. The strings stay with `PyUnicode_DecodeUTF8`, which costs the same in both builds.
+- **It serves that CPython alone, and says so.** The module checks `Py_GetVersion()` against the version in its headers when it loads, and refuses another one with an `ImportError` that names both. `msgpackpp._full_api` says which build is loaded.
+- **Two wheels, and pip picks.** `MSGPACKPP_PYTHON_API=full` makes `setup.py` build the whole-API flavor and tag it `cp312-cp312`. Published next to the `cp310-abi3` wheel, pip gives CPython 3.12 the one of its own and every other interpreter the `abi3` one, by the order of its tags; checked with the two in one directory. The file names let both sit side by side too, and the interpreter takes its own.
+- **What it buys**, ReleaseSafe on the same machine: packing 10 to 16% faster on the probed work and 28% on a list of tuples; unpacking 4% on the records, 10 to 15% on ints, 17% on a typed array into lists, nothing on strings. The numbers are in `python/README.md`.
+
 ### License
 
 Deferred. The repository has no `LICENSE` file, and one must be chosen before anything is published.
@@ -354,4 +368,4 @@ Deferred. The repository has no `LICENSE` file, and one must be chosen before an
 3. [x] Build the deserializer: scanner, then value tree, then typed decoding.
 4. [x] Review Goal 1: fix what it found, take the optimizations that were measured, and settle the API.
 5. [x] Python, in order: make `pack` crash-proof and define the type table; add `unpackb`/`Unpacker` (this needs the Zig deserializer), then `Packer`, then `ExtType`/`Timestamp`/exceptions. Then the formats of msgpack++ both ways, the tests, the README, and the packaging; see [Goal 2: Python wrapper](#goal-2-python-wrapper).
-6. [ ] CI, and a build of the wheel for each platform. The packaging itself is there: a pinned `ziglang`, `setup.py` on `zig build python`, and a `cp310-abi3` wheel.
+6. [x] CI, and a build of the wheel for each platform with a runner: `.github/workflows/python.yml` builds the `cp310-abi3` wheel and the one with the whole API of CPython 3.12 on Linux x86-64 and arm64, macOS, and Windows, and tests them. What is left is publishing: a `manylinux` tag for the Linux wheels, which PyPI asks for, and a release job.

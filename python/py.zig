@@ -6,6 +6,12 @@
 const std = @import("std");
 pub const c = @import("cpython");
 
+/// Whether the C API was translated without `Py_LIMITED_API`. The macros
+/// of CPython are then inline functions with the layout of this very
+/// interpreter, and the hot paths use them. With the limited API they are
+/// calls, and one file serves every interpreter from 3.10 on.
+pub const full_api = @hasDecl(c, "PyList_GET_ITEM");
+
 /// A Python object.
 pub const Object = c.PyObject;
 
@@ -92,12 +98,12 @@ pub fn isNone(o: *const Object) bool {
 
 // Reference counts
 
-pub fn incref(o: *Object) void {
-    c.Py_IncRef(o);
+pub inline fn incref(o: *Object) void {
+    if (full_api) c.Py_INCREF(o) else c.Py_IncRef(o);
 }
 
-pub fn decref(o: *Object) void {
-    c.Py_DecRef(o);
+pub inline fn decref(o: *Object) void {
+    if (full_api) c.Py_DECREF(o) else c.Py_DecRef(o);
 }
 
 pub fn decrefOpt(o: ?*Object) void {
@@ -463,7 +469,11 @@ pub inline fn bytes(s: []const u8) Error!*Object {
     return object(c.PyBytes_FromStringAndSize(if (s.len == 0) "" else @ptrCast(s.ptr), @intCast(s.len)));
 }
 
-pub fn bytesOf(o: *Object) Error![]const u8 {
+pub inline fn bytesOf(o: *Object) Error![]const u8 {
+    if (full_api) {
+        const p: [*]const u8 = @ptrCast(c.PyBytes_AS_STRING(o));
+        return p[0..@intCast(c.PyBytes_GET_SIZE(o))];
+    }
     var p: [*c]u8 = null;
     var len: c.Py_ssize_t = 0;
     try status(c.PyBytes_AsStringAndSize(o, &p, &len));
@@ -574,8 +584,35 @@ pub fn listAppend(list: *Object, item: *Object) Error!void {
 }
 
 /// A borrowed item of a list.
-pub fn listItem(list: *Object, index: usize) Error!*Object {
+pub inline fn listItem(list: *Object, index: usize) Error!*Object {
+    if (full_api) return @ptrCast(c.PyList_GET_ITEM(list, @as(c.Py_ssize_t, @intCast(index))));
     return object(c.PyList_GetItem(list, @intCast(index)));
+}
+
+/// Puts an item of a list in its place. The list takes over the reference.
+pub inline fn listSet(list: *Object, index: usize, item: *Object) Error!void {
+    if (full_api) {
+        c.PyList_SET_ITEM(list, @intCast(index), item);
+        return;
+    }
+    try status(c.PyList_SetItem(list, @intCast(index), item));
+}
+
+/// The number of items of a list or a tuple.
+pub inline fn lengthOf(sequence: *Object) Error!usize {
+    if (full_api) {
+        if (c.PyList_Check(sequence) != 0) return @intCast(c.PyList_GET_SIZE(sequence));
+        return @intCast(c.PyTuple_GET_SIZE(sequence));
+    }
+    return sizeOf(sequence);
+}
+
+/// A float.
+pub inline fn floatAs(value: *Object) Error!f64 {
+    if (full_api) return c.PyFloat_AS_DOUBLE(value);
+    const result = c.PyFloat_AsDouble(value);
+    if (result == -1 and c.PyErr_Occurred() != null) return error.Python;
+    return result;
 }
 
 pub fn tupleNew(length: usize) Error!*Object {
@@ -583,7 +620,17 @@ pub fn tupleNew(length: usize) Error!*Object {
 }
 
 /// A borrowed item of a tuple.
-pub fn tupleItem(tuple: *Object, index: usize) Error!*Object {
+pub inline fn tupleItem(tuple: *Object, index: usize) Error!*Object {
+    if (full_api) {
+        // The macro reads the flexible array of the tuple, which the
+        // translator declares with one element, so that is read through a
+        // many-pointer, as the macro does.
+        const items: [*]?*Object = @ptrCast(&(py_cast: {
+            const cast: *c.PyTupleObject = @ptrCast(@alignCast(tuple));
+            break :py_cast cast.ob_item;
+        }));
+        return items[index].?;
+    }
     return object(c.PyTuple_GetItem(tuple, @intCast(index)));
 }
 

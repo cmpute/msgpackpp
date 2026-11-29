@@ -264,7 +264,7 @@ pub const Stream = struct {
                 return py.formatError(c.PyExc_TypeError, "expected bytes, %s found", try py.utf8(name));
             }
             chunk = data;
-            c.Py_IncRef(chunk);
+            py.incref(chunk);
         }
         if (self.input.get()) |old| self.consumed += try py.sizeOf(old);
         self.input.set(chunk);
@@ -723,7 +723,7 @@ pub const Decoder = struct {
         defer py.decref(list);
         const result = if (self.options.list_hook.get()) |hook| try py.call(hook, .{list}) else list;
         if (self.options.use_list) {
-            c.Py_IncRef(result);
+            py.incref(result);
             return result;
         }
         // A tuple is what was asked for.
@@ -736,7 +736,7 @@ pub const Decoder = struct {
         defer py.decref(container);
         if (self.options.object_pairs_hook.get()) |hook| return py.call(hook, .{container});
         if (self.options.object_hook.get()) |hook| return py.call(hook, .{container});
-        c.Py_IncRef(container);
+        py.incref(container);
         return container;
     }
 
@@ -751,7 +751,7 @@ pub const Decoder = struct {
         const container = frame.container orelse return value;
         if (!frame.is_map) {
             // The list takes over the reference.
-            try py.status(c.PyList_SetItem(container, @intCast(frame.filled), value));
+            try py.listSet(container, frame.filled, value);
             frame.filled += 1;
             return null;
         }
@@ -771,11 +771,11 @@ pub const Decoder = struct {
             py.decref(value);
         } else {
             const pair = try py.tupleNew(2);
-            c.Py_IncRef(key);
+            py.incref(key);
             _ = c.PyTuple_SetItem(pair, 0, key);
             _ = c.PyTuple_SetItem(pair, 1, value);
             // The list of pairs takes over the pair.
-            try py.status(c.PyList_SetItem(container, @intCast(frame.filled), pair));
+            try py.listSet(container, frame.filled, pair);
             frame.filled += 1;
         }
         frame.key.clear();
@@ -1112,7 +1112,7 @@ pub const Decoder = struct {
         defer py.allocator.free(items);
         const list = try py.listNew(items.len);
         errdefer py.decref(list);
-        for (items, 0..) |item, i| _ = c.PyList_SetItem(list, @intCast(i), try number(item));
+        for (items, 0..) |item, i| try py.listSet(list, i, try number(item));
         return list;
     }
 };

@@ -101,7 +101,19 @@ pub fn stateOfClass(class: *py.Object) py.Error!*State {
     return stateOf(try moduleOfClass(class));
 }
 
+/// A build for the whole API of one CPython has the layout of that version
+/// in it, and does not load into another one. The limited API has no such
+/// layout, and its build goes with every interpreter from the minimum on.
+fn checkInterpreter() py.Error!void {
+    if (!py.full_api) return;
+    const running: [*:0]const u8 = @ptrCast(c.Py_GetVersion());
+    const built = std.fmt.comptimePrint("{d}.{d}", .{ c.PY_MAJOR_VERSION, c.PY_MINOR_VERSION });
+    if (std.mem.startsWith(u8, std.mem.span(running), built)) return;
+    return py.formatErrorPair(c.PyExc_ImportError, "msgpackpp was built for CPython %s, and this is Python %s", built, std.mem.span(running));
+}
+
 fn exec(module: *py.Object) py.Error!void {
+    try checkInterpreter();
     const state = stateOf(module);
     try exceptions.define(module, state);
     try @import("ext_type.zig").define(module, state);
@@ -116,6 +128,9 @@ fn exec(module: *py.Object) py.Error!void {
         const number = try py.intFrom(part);
         _ = c.PyTuple_SetItem(version, @intCast(i), number);
     }
+    // Whether this is the build with the whole API of one CPython, which
+    // tests and the packaging can tell from the file name as well.
+    try py.status(c.PyModule_AddObjectRef(module, "_full_api", py.boolOf(py.full_api)));
     try py.status(c.PyModule_AddObjectRef(module, "version", version));
     try py.status(c.PyModule_AddObjectRef(module, "__version__", try py.strZ(version_text)));
 }

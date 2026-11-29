@@ -1,7 +1,9 @@
 [build-system]
 # The extension is built with Zig, which pip installs as the `ziglang`
-# package: the version is the one the sources are written for.
-requires = ["setuptools>=68", "ziglang==0.17.0"]
+# package: the version is the one the sources are written for. The wheel
+# tag, abi3 from 3.10 on or the one version of a build with the whole API,
+# is set in `setup.py`, by `MSGPACKPP_PYTHON_API`.
+requires = ["setuptools>=68", "wheel", "ziglang==0.17.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -31,8 +33,3 @@ packages = []
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-# One wheel for every CPython from 3.10: the extension is built for the
-# limited API, and this is the tag it gets.
-[tool.distutils.bdist_wheel]
-py-limited-api = "cp310"

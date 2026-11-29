@@ -1,7 +1,7 @@
 """`ExtType`, `Timestamp`, the exceptions, and the submodules."""
 
 import datetime
-import pickle
+import os
 
 import pytest
 
@@ -14,6 +14,10 @@ from msgpackpp.ext import ExtType as ExtTypeFromExt, Timestamp as TimestampFromE
 def test_module_layout():
     assert msgpackpp.version == (0, 1, 0)
     assert msgpackpp.__version__ == "0.1.0"
+    # The build with the limited API goes by `abi3` (`msgpackpp.pyd` on
+    # Windows), the one with the whole API by the version of its interpreter.
+    name = os.path.basename(msgpackpp.__file__)
+    assert msgpackpp._full_api == (not (name.endswith(".abi3.so") or name == "msgpackpp.pyd"))
     for name in ("packb", "pack", "dumps", "dump", "unpackb", "unpack", "loads", "load", "Packer", "Unpacker", "ExtType", "Timestamp"):
         assert hasattr(msgpackpp, name)
     assert ExtTypeFromExt is ExtType and TimestampFromExt is Timestamp

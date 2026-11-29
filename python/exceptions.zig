@@ -42,7 +42,7 @@ fn makeClass(name: [*:0]const u8, bases: []const *py.Object, doc: ?[*:0]const u8
     const bases_tuple = try py.tupleNew(bases.len);
     defer py.decref(bases_tuple);
     for (bases, 0..) |base, i| {
-        c.Py_IncRef(base);
+        py.incref(base);
         _ = c.PyTuple_SetItem(bases_tuple, @intCast(i), base);
     }
     return py.call(py.asObject(&c.PyType_Type), .{ name_object, bases_tuple, dict });

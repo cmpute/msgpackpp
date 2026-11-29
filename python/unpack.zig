@@ -271,7 +271,7 @@ fn mNext(self: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {
 }
 
 fn mIter(self: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {
-    c.Py_IncRef(self);
+    py.incref(self);
     return self;
 }
 
