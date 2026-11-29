@@ -159,6 +159,73 @@ fn execSlot(module: [*c]py.Object) callconv(.c) c_int {
 }
 
 /// The blocks of the module's allocator that are live, in a Debug build.
+/// DEBUG: switches the per-pointer reference accounting on and off.
+fn fRefLedger(module: [*c]py.Object, args: [*c]py.Object) callconv(.c) [*c]py.Object {
+    _ = module;
+    const on = c.PyObject_IsTrue(@ptrCast(args)) == 1;
+    py.tracking(on);
+    return py.boolOf(on);
+}
+
+/// DEBUG: the imbalanced pointers of the ledger, as (delta, type) pairs.
+/// A pointer with a negative delta is likely freed, and only the delta is
+/// reported; a positive one is alive, and its type name comes with it.
+fn fRefLeaks(module: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {
+    _ = module;
+    const list = py.listNew(0) catch |err| {
+        _ = py.fail(err) catch {};
+        return null;
+    };
+    if (py.closed_ledger) |*map| {
+        // The names of the types, resolved once per type for the dump.
+        var names = std.AutoHashMap(*py.Type, ?*py.Object).init(py.allocator);
+        defer {
+            var it = names.iterator();
+            while (it.next()) |name_entry| py.decrefOpt(name_entry.value_ptr.*);
+            names.deinit();
+        }
+        var iterator = map.iterator();
+        while (iterator.next()) |entry| {
+            const value = entry.value_ptr.*;
+            if (value.delta == 0) continue;
+            const pair = py.tupleNew(2) catch continue;
+            const delta_object = py.intFrom(value.delta) catch continue;
+            _ = c.PyTuple_SetItem(pair, 0, delta_object);
+            var label: ?*py.Object = null;
+            if (value.type_ptr) |type_ptr| {
+                const slot = names.getOrPut(type_ptr) catch null;
+                if (slot) |got| {
+                    if (!got.found_existing) {
+                        got.value_ptr.* = py.attr(py.asObject(type_ptr), "__name__") catch blk: {
+                            c.PyErr_Clear();
+                            break :blk null;
+                        };
+                    }
+                    label = got.value_ptr.*;
+                }
+            }
+            const name_object = if (label) |lm| lm else py.strZ("?") catch {
+                py.decref(pair);
+                continue;
+            };
+            _ = c.PyTuple_SetItem(pair, 1, py.kept(name_object));
+            _ = c.PyList_Append(list, pair);
+            py.decref(pair);
+        }
+    }
+    return list;
+}
+
+fn fNoneCounts(_: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {
+    const pair = py.tupleNew(2) catch |err| {
+        _ = py.fail(err) catch {};
+        return null;
+    };
+    _ = c.PyTuple_SetItem(pair, 0, py.intFromSize(py.none_increfs) catch null);
+    _ = c.PyTuple_SetItem(pair, 1, py.intFromSize(py.none_decrefs) catch null);
+    return pair;
+}
+
 fn fLiveAllocations(_: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {
     return py.intFromSize(py.liveAllocations()) catch {
         _ = py.fail(error.OutOfMemory) catch {};
@@ -167,6 +234,9 @@ fn fLiveAllocations(_: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Obje
 }
 
 var methods = [_]c.PyMethodDef{
+    .{ .ml_name = "_ref_ledger", .ml_meth = py.cFunction(fRefLedger), .ml_flags = c.METH_O, .ml_doc = "_ref_ledger(on)" },
+    .{ .ml_name = "_ref_leaks", .ml_meth = py.cFunction(fRefLeaks), .ml_flags = c.METH_NOARGS, .ml_doc = "_ref_leaks()" },
+    .{ .ml_name = "_none_counts", .ml_meth = py.cFunction(fNoneCounts), .ml_flags = c.METH_NOARGS, .ml_doc = "_none_counts()" },
     .{ .ml_name = "_live_allocations", .ml_meth = py.cFunction(fLiveAllocations), .ml_flags = c.METH_NOARGS, .ml_doc = "_live_allocations()" },
     .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
 };

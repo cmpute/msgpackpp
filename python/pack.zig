@@ -1014,7 +1014,7 @@ fn releasebuffer(self: [*c]py.Object, _: *py.Buffer) callconv(.c) void {
 
 /// What a method returns: the bytes packed when the buffer resets itself.
 fn finish(state: *PackerState) py.Error!*py.Object {
-    if (!state.options.autoreset) return py.none();
+    if (!state.options.autoreset) return py.kept(py.none());
     const result = try py.bytes(state.output.written());
     state.reset();
     return result;
@@ -1240,7 +1240,7 @@ fn packFunction(module: [*c]py.Object, args: [*c]py.Object, kwargs: [*c]py.Objec
     const stream = try py.tupleItem(args, 1);
     const written = try py.callMethod(stream, "write", .{bytes});
     py.decref(written);
-    return py.none();
+    return py.kept(py.none());
 }
 
 var module_methods = [_]c.PyMethodDef{

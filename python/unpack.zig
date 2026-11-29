@@ -244,7 +244,7 @@ fn feed(self: [*c]py.Object, data: *py.Object) py.Error!*py.Object {
         return py.fail(err);
     };
     state.stream.pending_bytes += size;
-    return py.none();
+    return py.kept(py.none());
 }
 
 /// `unpack()` or `next()`. `iterating` tells which one asks.
@@ -282,7 +282,7 @@ fn runSkip(state: *UnpackerState, _: [*c]py.Object) py.Error!*py.Object {
         error.NoMoreData => return noMoreData(state, false),
         else => |other| return other,
     };
-    return py.none();
+    return py.kept(py.none());
 }
 
 fn mSkip(self: [*c]py.Object, _: [*c]py.Object) callconv(.c) [*c]py.Object {

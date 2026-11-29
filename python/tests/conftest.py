@@ -48,6 +48,45 @@ def assert_same_as_msgpack(data, ours=None, **options):
     ours_value = outcome(lambda: msgpackpp.unpackb(data, **ours_options))
     theirs_value = outcome(lambda: msgpack.unpackb(data, **options))
     # A Timestamp is each module's own class, so values are compared as
-    # they read.
-    assert [part if isinstance(part, str) else repr(part) for part in ours_value] == \
-        [part if isinstance(part, str) else repr(part) for part in theirs_value]
+    # they read. A document nested near the depth limit cannot be compared
+    # with ==, which recurses in Python.
+    def flatten(parts):
+        return [part if isinstance(part, str) else repr(part) for part in parts]
+    # The text of a document nested near the depth limit cannot be built,
+    # because repr recurses; the iterative walk takes over both the
+    # building and the comparison then.
+    try:
+        ours_text = [part if isinstance(part, str) else repr(part) for part in ours_value]
+        theirs_text = [part if isinstance(part, str) else repr(part) for part in theirs_value]
+        if ours_text != theirs_text:
+            raise AssertionError(f"{ours_value} != {theirs_value}")
+    except RecursionError:
+        assert same_shaped(ours_value[1], theirs_value[1])
+
+
+def same_shaped(a, b):
+    """Equality that walks containers iteratively, for the deep ones."""
+    stack = [(a, b)]
+    while stack:
+        x, y = stack.pop()
+        if isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                return False
+            stack.extend(zip(x, y))
+        elif isinstance(x, tuple) and isinstance(y, tuple):
+            if len(x) != len(y):
+                return False
+            stack.extend(zip(x, y))
+        elif isinstance(x, dict) and isinstance(y, dict):
+            if len(x) != len(y):
+                return False
+            stack.extend(zip(x.items(), y.items()))
+        elif isinstance(x, float) and isinstance(y, float):
+            if not (x == y or (x != x and y != y)):
+                return False
+        elif x != y:
+            # A Timestamp or an ExtType is each module's own class, whose
+            # == does not know the other's; their texts are the same.
+            if repr(x) != repr(y):
+                return False
+    return True

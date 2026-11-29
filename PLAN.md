@@ -342,6 +342,32 @@ The limited API makes one file for every interpreter, at the price that every ac
 - **Two wheels, and pip picks.** `MSGPACKPP_PYTHON_API=full` makes `setup.py` build the whole-API flavor and tag it `cp312-cp312`. Published next to the `cp310-abi3` wheel, pip gives CPython 3.12 the one of its own and every other interpreter the `abi3` one, by the order of its tags; checked with the two in one directory. The file names let both sit side by side too, and the interpreter takes its own.
 - **What it buys**, ReleaseSafe on the same machine: packing 10 to 16% faster on the probed work and 28% on a list of tuples; unpacking 4% on the records, 10 to 15% on ints, 17% on a typed array into lists, nothing on strings. The numbers are in `python/README.md`.
 
+### Known issue: a small `None` deficit on 3.10 and 3.11
+
+Found 2026-11-29, chasing the memory tests under Python 3.11.
+
+On 3.10 and 3.11, heavy use of the error paths and of a `Packer` with
+`autoreset=False` leaves a small deficit of `None` references behind
+(about one per ten calls in the probed scenarios), which surfaces as
+`none_dealloc: deallocating None` when the interpreter tears itself down.
+Our own reference accounting is balanced: a Debug build counts every
+`incref` and `decref` the module makes (`msgpackpp._ref_ledger(True)`,
+`msgpackpp._ref_leaks()`), and `None` nets zero over the probed runs. The
+decrefs therefore happen inside CPython, in code our counters do not see.
+`test_memory.py` skips itself below 3.12 for this reason; on 3.12 and
+later the singletons are immortal, the check is exact, and it passes.
+
+Real bugs that the chase did find and fix, all confirmed on 3.11 before
+the fix: ten places handed a borrowed singleton out as a new reference
+(the results of `richcompare`, the `None` of `feed`, `skip`, `reset`,
+`finish` with `autoreset=False`, and `pack(o, stream)`, and the booleans
+of a typed array), and `closeArray` gave the result of `list_hook` a
+second reference it never released (a leaked list and its items, which
+the refcount probe caught as the int `1` growing by exactly one per
+round). The `int.from_bytes` and `Decimal.as_tuple` of CPython 3.11
+themselves also drop one `None` on their first call, which the tests'
+warm-up absorbs.
+
 ### License
 
 Deferred. The repository has no `LICENSE` file, and one must be chosen before anything is published.

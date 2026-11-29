@@ -721,14 +721,16 @@ pub const Decoder = struct {
     /// The value of a finished array, after `list_hook`.
     fn closeArray(self: *Decoder, list: *py.Object) Error!*py.Object {
         defer py.decref(list);
-        const result = if (self.options.list_hook.get()) |hook| try py.call(hook, .{list}) else list;
-        if (self.options.use_list) {
-            py.incref(result);
-            return result;
+        if (self.options.list_hook.get()) |hook| {
+            // The hook result is owned, and is the value whatever use_list
+            // says, as in msgpack.
+            return py.call(hook, .{list});
         }
-        // A tuple is what was asked for.
-        if (result == list) return py.object(c.PyList_AsTuple(list));
-        return result;
+        // Without a hook the list is what was decoded: we own it.
+        if (self.options.use_list) return py.kept(list);
+        // A tuple is what was asked for; it holds its own references to
+        // the items, and the list goes with the defer above.
+        return py.object(c.PyList_AsTuple(list));
     }
 
     /// The value of a finished map, after the hooks.
@@ -1122,7 +1124,8 @@ pub const Decoder = struct {
 fn number(item: anytype) py.Error!*py.Object {
     const T = @TypeOf(item);
     return switch (@typeInfo(T)) {
-        .bool => py.boolOf(item),
+        // The list that takes this steals the reference.
+        .bool => py.kept(py.boolOf(item)),
         .int => if (@typeInfo(T).int.signedness == .signed) py.intFrom(@intCast(item)) else py.intFromUnsigned(@intCast(item)),
         .float => py.floatOf(@floatCast(item)),
         .@"struct" => py.complexOf(@floatCast(item.re), @floatCast(item.im)),

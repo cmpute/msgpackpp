@@ -185,8 +185,8 @@ fn richcompare(self: [*c]py.Object, other: [*c]py.Object, operation: c_int) call
 }
 
 fn compare(self: *py.Object, other: *py.Object, operation: c_int) py.Error!*py.Object {
-    if (operation != c.Py_EQ and operation != c.Py_NE) return py.notImplemented();
-    if (!isInstance(other)) return py.notImplemented();
+    if (operation != c.Py_EQ and operation != c.Py_NE) return py.kept(py.notImplemented());
+    if (!isInstance(other)) return py.kept(py.notImplemented());
     const a = parts(self);
     const b = parts(other);
     var equal = a.nanoseconds == b.nanoseconds;
@@ -195,7 +195,7 @@ fn compare(self: *py.Object, other: *py.Object, operation: c_int) py.Error!*py.O
         if (same < 0) return error.Python;
         equal = same != 0;
     }
-    return py.boolOf(if (operation == c.Py_EQ) equal else !equal);
+    return py.kept(py.boolOf(if (operation == c.Py_EQ) equal else !equal));
 }
 
 // Methods

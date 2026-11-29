@@ -80,7 +80,7 @@ pub fn no() *Object {
 
 /// The object with one more reference, for a C API that steals one.
 pub inline fn kept(o: *Object) *Object {
-    c.Py_IncRef(o);
+    incref(o);
     return o;
 }
 
@@ -98,16 +98,53 @@ pub fn isNone(o: *const Object) bool {
 
 // Reference counts
 
+/// DEBUG: per-pointer reference accounting, for the tests of memory. Only
+/// a Debug build records; in the release builds the helpers below skip it.
+const track_refs = @import("builtin").mode == .debug;
+pub const LedgerEntry = struct { delta: i64 = 0, type_ptr: ?*Type = null };
+pub var ledger: ?std.AutoHashMap(*anyopaque, LedgerEntry) = null;
+/// DEBUG: the ledger of the last tracked window, which `_ref_leaks` drains.
+pub var closed_ledger: ?std.AutoHashMap(*anyopaque, LedgerEntry) = null;
+
+pub fn tracking(on: bool) void {
+    if (!track_refs) return;
+    if (on and ledger == null) {
+        ledger = std.AutoHashMap(*anyopaque, LedgerEntry).init(allocator);
+    } else if (!on and ledger != null) {
+        if (closed_ledger) |*old| old.deinit();
+        closed_ledger = ledger;
+        ledger = null;
+    }
+}
+
+fn record(o: *Object, delta: i64) void {
+    if (comptime !track_refs) return;
+    if (ledger) |*map| {
+        const entry = map.getOrPut(@ptrCast(o)) catch return;
+        if (!entry.found_existing) {
+            entry.value_ptr.* = .{ .delta = 0, .type_ptr = o.ob_type };
+        }
+        entry.value_ptr.*.delta += delta;
+    }
+}
+
+pub var none_increfs: usize = 0;
+pub var none_decrefs: usize = 0;
+
 pub inline fn incref(o: *Object) void {
+    if (o == &c._Py_NoneStruct) none_increfs += 1;
+    record(o, 1);
     if (full_api) c.Py_INCREF(o) else c.Py_IncRef(o);
 }
 
 pub inline fn decref(o: *Object) void {
+    if (o == &c._Py_NoneStruct) none_decrefs += 1;
+    record(o, -1);
     if (full_api) c.Py_DECREF(o) else c.Py_DecRef(o);
 }
 
 pub fn decrefOpt(o: ?*Object) void {
-    if (o) |x| c.Py_DecRef(x);
+    if (o) |x| decref(x);
 }
 
 /// A reference that a field or a local owns, and that is set more than once.
@@ -141,7 +178,10 @@ pub const Owned = struct {
 
 /// A C result that is null when an exception is set.
 pub inline fn object(p: [*c]Object) Error!*Object {
-    return p orelse error.Python;
+    if (p == null) return error.Python;
+    const o: *Object = @ptrCast(p.?);
+    record(o, 1);
+    return o;
 }
 
 /// A C result that may be null for a borrowed reference that is absent.
