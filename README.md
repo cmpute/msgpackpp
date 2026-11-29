@@ -253,6 +253,24 @@ decodes a one-dimensional typed array of its element type:
 const numbers = try unpack.parseFromSlice([]const i32, allocator, bytes, .{});
 ```
 
+## msgpackpp for Python
+
+`python/` is a wrapper around this package for Python 3.10 and later: one
+shared library written in Zig, with no Python layer. It takes the place of
+the `msgpack` module, with the same names, options, and exceptions, and the
+same bytes for the formats of MessagePack; the formats that MessagePack++
+adds have Python values of their own, like `Decimal`, `Fraction`, and
+`array.array`.
+
+```sh
+zig build python -Dpython-include="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')"
+```
+
+The result is `zig-out/python/msgpackpp.abi3.so`, built for the limited API,
+so one file serves every CPython from 3.10 on. `python/README.md` has the
+type tables, the options, and what differs from `msgpack`; `python/tests/`
+holds the tests, which `pip install ./python` runs `zig build` for a wheel.
+
 ## Limits
 
 Both directions allow 256 nested containers by default. The scanner also

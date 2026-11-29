@@ -1,51 +1,58 @@
-import os, shutil
+"""Builds the extension with `zig build python` and packages it as abi3.
+
+`pip` runs this from an isolated environment with `ziglang` installed; the
+`MSGPACKPP_ZIG` variable names another `zig` executable instead. The
+`MSGPACKPP_OPTIMIZE` variable is the mode of the build, ReleaseSafe unless
+set, and `MSGPACKPP_TARGET` a Zig target for a cross build.
+"""
+
+import os
+import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
-from setuptools import setup, Extension
+
+from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
-from distutils.sysconfig import get_python_inc, get_config_var
+
+# The `build.zig` of the package is at the root of the repository.
+ROOT = Path(__file__).resolve().parent.parent
+
 
 class ZigExtension(Extension):
-    def __init__(self, name, package_path):
-        super().__init__(name, sources=[])
-        self.package_path = package_path
+    """An extension whose source is `build.zig`, built for the limited API."""
 
-class build_ext_zig(build_ext):
+    def __init__(self, name):
+        super().__init__(name, sources=[], py_limited_api=True)
+
+
+class build_zig(build_ext):
     def build_extension(self, ext):
-        if not isinstance(ext, ZigExtension):
-            return super().build_extension(ext)
-
-        # get Python include and library path
-        python_include = Path(get_python_inc())
-        python_libs = Path(get_config_var('installed_base'), 'libs').resolve()
-        ext_path = Path(self.get_ext_fullpath(ext.name))
-        ext_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # get source file locations
-        curdir = Path(__file__).parent.resolve()
-        
-        # compose build command
-        build_cmd = [
-            'python', '-m', 'ziglang', 'build',
-            f'-DPYTHON_INCLUDE_DIR={python_include}',
-            f'-DPYTHON_LIBS_DIR={python_libs}',
-            '--release=fast',
+        # A Debug build has the checks of Zig in it and reports a count of
+        # its allocations, which the tests read.
+        optimize = os.environ.get("MSGPACKPP_OPTIMIZE", "ReleaseSafe")
+        command = [sys.executable, "-m", "ziglang", "build", "python"]
+        if os.environ.get("MSGPACKPP_ZIG"):
+            command = [os.environ["MSGPACKPP_ZIG"], "build", "python"]
+        prefix = Path(self.build_temp or "build") / "zig-out"
+        command += [
+            "-Dpython-include=" + sysconfig.get_paths()["include"],
+            "-Doptimize=" + optimize,
+            "--prefix", str(prefix.resolve()),
         ]
-        subprocess.check_call(build_cmd, cwd=ext.package_path)
+        if os.environ.get("MSGPACKPP_TARGET"):
+            command += ["-Dtarget=" + os.environ["MSGPACKPP_TARGET"]]
+        subprocess.check_call(command, cwd=ROOT)
 
-        out_path = Path(ext.package_path, "zig-out/bin/msgpackpp_python.dll").resolve()
-        shutil.copy(out_path, ext_path)
-        pdb_path = out_path.with_suffix('.pdb')
-        if pdb_path.exists():
-            shutil.copy(pdb_path, ext_path.with_suffix('.pdb'))
+        # The artifact is `msgpackpp.abi3.so`, or `msgpackpp.pyd` on Windows.
+        built = sorted(path for path in (prefix / "python").glob("msgpackpp.*") if path.suffix in (".so", ".pyd"))
+        if len(built) != 1:
+            raise RuntimeError(f"expected one extension in {prefix / 'python'}, found {built}")
+        destination = Path(self.get_ext_fullpath(ext.name))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(built[0], destination)
+        print(f"built {destination}")
 
-        # TODO: support non-release build
-        # TODO: detect Python debug build and pass this tag to zig
 
-
-setup(
-    name='msgpackpp', # other information is put in pyproject.toml
-    ext_modules=[ZigExtension('msgpackpp', './')],
-    cmdclass={ 'build_ext': build_ext_zig }
-)
+setup(ext_modules=[ZigExtension("msgpackpp")], cmdclass={"build_ext": build_zig})

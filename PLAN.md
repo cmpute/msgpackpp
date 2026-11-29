@@ -11,14 +11,12 @@ Line numbers refer to commit `c5014d6`. The findings of the review on 2026-11-29
 
 ## Status at a glance
 
-**Status 2026-11-29: Goal 1 is implemented and reviewed. Goal 2 has not started.**
+**Status 2026-11-29: Goal 1 is implemented and reviewed; Goal 2 is implemented.**
 
 - The Zig package is the root of this repository, so that `zig fetch` can take a release of it. It builds on Zig 0.17.0 and has 91 tests, which pass in Debug, ReleaseSafe, ReleaseFast and ReleaseSmall and for 32-bit x86. They cover every format, both feeding modes of the scanner, the limits, the errors, and round trips of every supported type.
 - The serializer and the deserializer are both complete for the formats and extension types the specification defines. Details are in `README.md`. `zig build bench` times the hot paths.
 - A review on 2026-11-29 found 15 defects in Goal 1, all fixed, and four optimizations, all measured. See [Review of Goal 1](#review-of-goal-1).
-- The Python wrapper still uses the API from before the port and does not build. Porting it is the first step of Goal 2.
-- The Python module exports `hello` and `pack(o)` only. `pack` is byte-identical to `msgpack.packb` for exact `int`, `float`, `str`, `bytes`, `list`, `tuple` and `dict` values. It has no unpacking, no `Packer`/`Unpacker`, no options, no `ExtType`, no `Timestamp` and no exceptions module.
-- Three kinds of input crash the interpreter: non-dict mappings, nesting deeper than 256, and self-referential structures.
+- The Python wrapper is one shared library in `python/*.zig`, built by `zig build python`, that takes the place of `msgpack`: the same names, options, exceptions, and bytes for MessagePack, and Python values for every format of MessagePack++. It has 158 tests in `python/tests/` and builds as a `cp310-abi3` wheel. See [Goal 2: Python wrapper](#goal-2-python-wrapper) and `python/README.md`.
 
 ## Goal 1: Zig 0.17 reference implementation
 
@@ -157,93 +155,48 @@ None of them has a consumer yet, so they were made now.
 - An enum literal is written by name. A field of type `void` is left out of a map. A `comptime` field is a compile error in the decoder.
 - Kept as it was, decided 2026-11-29: `[]const u8` takes an ext payload as bytes, and compatible mode refuses every negative extension code except the timestamp.
 
-## What Goal 2 starts from
-
-- [ ] `python/` does not build. It uses the API from before the port: `impl.WriteStream(OutStream, ...)`, a stream that is generic over its writer, `sink.writer()`, and `callconv(.C)`. It needs `addTranslateC` in place of `@cImport`, and the names inside `Scanner.Reader` have to be qualified, because 0.17 reports a name declared in both a container and the container around it as ambiguous.
-- [ ] The Zig side is missing pieces the wrapper needs: converting between ap_decimal and decimal digits, building a Python int from apint bytes of any width, and turning a `TypedArrayHeader` into rows of values. `apintToInt` and `decodeElements` are the starting points.
-- [ ] Mapping Zig errors to the exception classes of msgpack.
-
 ## Goal 2: Python wrapper
 
-### 2.1 What works today
+The old skeleton in `python/` did not build and crashed the interpreter on mappings and on nesting; it is gone. The wrapper is written anew around the ported package, in `python/*.zig`, as one shared library with no Python layer.
 
-`pack` is byte-identical to `msgpack.packb` for:
+### What is there
 
-- `None` and `bool`
-- ints up to 64 bits
-- floats, including NaN, the infinities and `-0.0`
-- exact `str` and exact `bytes`
-- `list`, `tuple`, `dict` with any key type, and subclasses of `list`, `tuple` and `dict`
+- `Packer`, `packb`, `pack`, `dumps`, `dump`; `Unpacker`, `unpackb`, `unpack`, `loads`, `load`; `ExtType`, `Timestamp` with the helpers of msgpack; the `ext` and `exceptions` submodules; `version`. Every option of msgpack 1.2.4 is taken, and `compatible_mode`, `compact`, and `use_array` are added.
+- The formats of MessagePack are byte-identical to `msgpack.packb`, and the errors have the names and texts of msgpack. The stream of an `Unpacker` follows msgpack through some 110 probed scenarios: input byte by byte, files that return short reads, header readers at the end of their container, skipped keys, `read_bytes` across pieces, hooks that raise, `BufferFull`, a bad byte that stays, and subclasses.
+- The formats of MessagePack++ have Python values both ways: ints of any size, `Decimal` and `Fraction` exactly, `complex`, typed arrays from `array.array` and any contiguous buffer with a format (1 to 4 dimensions, either byte order, bit-packed booleans, column-major), `datetime` with `datetime=True`, and packed and deflated messages, which decode to the message inside.
+- `python/tests/` holds 158 pytest cases. Where `msgpack` is installed, the same bytes go through both modules and have to give the same value or the same exception; those cases skip otherwise. Every case also checks that the refcounts of the objects the module touches do not move, and in a Debug build, that every block of the module's allocator is freed (`_live_allocations()`).
+- `pip install ./python` builds the library through `setup.py` with `ziglang==0.17.0` from PyPI and packs it as a `cp310-abi3` wheel.
 
-Ints beyond 64 bits are packed as apint for every value probed. The reference module raises `OverflowError` there.
+### Findings while implementing
 
-### 2.2 Interpreter crashes
+- **Containers close on their end token.** The first decoder counted the values of a container and also received the end tokens the scanner emits, which left `[1, 2, 3]` with "extra data" and `[]` "incomplete". Frames close on `array_end` and `map_end` now, as the scanner says.
+- **A payload in pieces was read after it was dropped.** `ArrayList.clearRetainingCapacity` fills the freed span with `0xaa` in a Debug build, and the decoded object was made after the clear. The object is made first.
+- **`PyList_Append` does not steal.** Three places appended a new reference to a list and kept it: a leak of one reference per list element, found by the refcount probe and by no output. The lists are made with room for all their values now, and `PyList_SetItem` hands the reference over.
+- **The depth of a dict did not count.** When dicts stopped being copied to a list of pairs, the depth check counted the snapshots of lists and tuples only. `{"k": [..1024 deep..]}` went through where msgpack refuses. The count of open containers in the stream is the depth now.
+- **Keys are checked when they are put in place, not when they start.** msgpack lets a `list_hook` turn a list key into a str under `strict_map_key=False`. The decoder used to refuse the list before the hook ran.
+- **`ext_hook` sees the official types too.** msgpack calls the hook for every ext but timestamps. apint, ap_float, ap_decimal, packed messages, and typed arrays went around it; they pass through it now, and what it returns is the value.
+- **`int` and `str` conversions are limited to 4300 digits** on Python 3.11 and later. An apint of any width is built with `int.from_bytes`, and a `Decimal` from its text, which the module writes out of the digits itself.
+- **Compatible mode rejected `0xd4`, `0xd5`, and `0xd8` only after waiting for a header** that never comes, so the error was "incomplete input". The marker alone is read now, and the error is `FormatError`.
 
-| Input | Debug build | `--release=fast` (what `setup.py` uses) | msgpack 1.2.4 |
-|---|---|---|---|
-| `UserDict`, `os.environ`, `Counter`, `MappingProxyType`, `ChainMap` | abort | SIGSEGV | `TypeError` |
-| list nested 300 deep | abort | works | `ValueError` above its limit |
-| self-referential list | abort | SIGSEGV | `ValueError: recursion limit exceeded` |
+### Speed against msgpack 1.2.4
 
-- [ ] `python/pack_py.zig:130-133`: the mapping crash runs through the sequence path. `PySequence_Check` is true for any class with `__getitem__`, then `PySequence_GetItem` returns NULL, which is passed unchecked.
-- [ ] `python/pack_py.zig:156-163`: the mapping fallback calls `PyList_GetItem` on the tuples returned by `PyMapping_Items` (by inspection).
-- [ ] Check the results of `PySequence_GetItem`, `PySequence_Length`, `PyMapping_Length`, `PyBytes_Size` and `PyNumber_Absolute` for `-1` and NULL.
-- [ ] Enforce a depth limit and return it as a Python exception.
+ReleaseSafe, on the documents of the `bench.py` probe, each the best of several runs of a quarter of a second:
 
-### 2.3 Other bugs
+| Work | msgpack | msgpackpp | Ratio |
+|---|---:|---:|---:|
+| pack 2000 records of mixed types | 0.92 ms | 1.01 ms | 1.10× |
+| unpack the same | 1.48 ms | 1.99 ms | 1.35× |
+| pack 30000 ints of 16 bits | 0.55 ms | 0.64 ms | 1.17× |
+| unpack the same | 0.40 ms | 0.54 ms | 1.34× |
+| pack 39000 fixints | 0.85 ms | 0.87 ms | 1.02× |
+| unpack the same | 0.53 ms | 0.48 ms | 0.90× |
+| unpack 20000 float64 | 0.36 ms | 0.41 ms | 1.14× |
+| unpack 5000 strings of 33 characters | 0.13 ms | 0.19 ms | 1.48× |
+| unpack 150000 ints through an `Unpacker` on a file | 2.76 ms | 2.91 ms | 1.05× |
 
-- [ ] `python/pack_py.zig:66`: negative big ints never release the `abs()` object. Measured +13.8 MB over 300k packs.
-- [ ] `python/pack_py.zig:238`: `CallingError` overwrites the exception CPython already set, so a lone-surrogate `str` raises `RuntimeError("inner error happened")` instead of `UnicodeEncodeError`.
-- [ ] `python/pack_py.zig:241`: unsupported types raise `NotImplementedError("unsupported python type")`. msgpack raises `TypeError("can not serialize 'X' object")`. The type name is built and then discarded.
+The wrapper started at 3.3× slower on the records when packing and 1.6× when unpacking. What closed most of it: the packer dispatches on the pointer of the type before anything else and reads a dict in place with `PyDict_Next` instead of `PyDict_Items`; a `str` is read through `PyUnicode_AsUTF8AndSize`, which is the UTF-8 that CPython keeps; the decoder makes lists with their room and hands each element over with `PyList_SetItem`; and the scanner has a fixint path that reads one byte, which took a fixint from 3.0 to 1.3 ns in `zig build bench`.
 
-### 2.4 Type-mapping gaps
-
-This is the conversion table that `python/TODO.md` calls for.
-
-| Python value | msgpackpp today | msgpack 1.2.4 |
-|---|---|---|
-| `int` subclass | error | int |
-| `str` subclass | array of 1-char strings | str |
-| `bytes` subclass, `bytearray`, `memoryview` | array of ints | bin |
-| `ExtType` | array `[code, bin]` | ext |
-| `Timestamp`, `datetime` | error | ext with `datetime=True` |
-| `IntEnum`, `StrEnum` | error, array of chars | int, str |
-| `Decimal`, `Fraction`, `complex` | error | error, but msgpack++ has native formats for all three |
-| `range`, `deque`, `array.array`, `UserList` | array | error |
-| arbitrary objects | no hook | `default=` hook |
-
-The planned mapping for `Decimal` and `Fraction` is recorded under [Decisions](#decisions).
-
-### 2.5 Missing API against msgpack 1.2.4
-
-- [ ] Unpack: `unpackb`, `loads`, `load`, `unpack`, and `Unpacker` (`feed`, iteration, `skip`, `read_array_header`, `read_map_header`, `read_bytes`, `tell`).
-- [ ] Pack: `packb`, `dumps`, `dump`, `pack(o, stream)`, and `Packer` (`pack_array_header`, `pack_map_header`, `pack_map_pairs`, `pack_ext_type`, `reset`, `getbuffer`). The current `pack(o) -> bytes` conflicts with `pack(o, stream)`.
-- [ ] Options: `default`, `use_single_float`, `autoreset`, `use_bin_type`, `strict_types`, `datetime`, `unicode_errors`, `use_list`, `timestamp`, `strict_map_key`, `object_hook`, `object_pairs_hook`, `list_hook`, `ext_hook`, the five `max_*_len`, `max_buffer_size`, `file_like`.
-- [ ] `ExtType`, `Timestamp` and its helpers, the `ext` submodule, the `exceptions` submodule with its ten classes, and `version`.
-- [ ] msgpack++ extras on the Python side: encoding and decoding for complex, `Decimal` and typed arrays (`array.array` or the buffer protocol), plus compatible-mode flags.
-- [ ] Passing through unknown official ext types. Stock `ExtType` rejects codes below 0, so this needs its own type.
-
-### 2.6 0.17 port of the binding itself
-
-- [ ] `@cImport` is removed. Use `b.addTranslateC(...)` and `@import` the generated module.
-- [ ] `.ob_refcnt = 1` in the module definition no longer compiles, because the refcount is an anonymous union member.
-- [ ] `callconv(.C)` is now `callconv(.c)`.
-- [ ] `std.ArrayList(u8)` lost `init(allocator)` and `.Writer`. Use `std.Io.Writer.Allocating`.
-- [ ] `addSharedLibrary` is now `addLibrary(.{ .linkage = .dynamic })`, and `linkLibC()` is now the field `link_libc`.
-- [ ] The `error.OutOfMemory` arm is gone from the pack error handler, because of the single `WriteFailed` error.
-
-### 2.7 Packaging and tests
-
-- [ ] `python/setup.py:21`, `37` is Windows-only (libs path, `.dll`/`.pdb` copy), and so are `python/build.sh` and `python/bench.py`.
-- [ ] `ziglang` is unpinned in `pyproject.toml`, so a build pulls whatever PyPI has, not necessarily 0.17.
-- [ ] `linkSystemLibrary("python3")` should be `python3.12`. A build also produced a hard dependency on `libpython3.12.so`.
-- [ ] `Py_LIMITED_API` is defined, but the code needs `PyBool_Type` and friends, which it does not export. Decide between the limited API (abi3) and per-version wheels.
-- [ ] `PYTHON_DEBUG` and `use-limited-api` are accepted and ignored.
-- [ ] `pyproject.toml`: version `0.1` versus `0.0.1` in the zon, `requires-python >= 3.0`, no metadata.
-- [ ] `python/test.py:8-17`: `test_int_roundtrip` can never pass. 12 of its 82 values exceed 64 bits and raise `OverflowError` inside `msgpack`.
-- [ ] `test_unsupported_type` asserts nothing, and the tests import `msgpack` without declaring it.
-- [ ] `python/io_py.zig:31`: `FileSink` is an empty stub.
-- [ ] No CI. Free-threaded builds are untested.
+What remains is the price of the limited API, where every `PyList_SetItem`, `PyLong_Check`, and reference count is a call and not an inline macro, as [Python ABI](#python-abi) expected. A second build without the limit is the way to close it, when that matters.
 
 ## Spec gaps that block a reference implementation
 
@@ -361,6 +314,20 @@ Decided 2026-11-29.
 
 Typed decoding reads a source that holds complete input, a `Scanner.Reader`, or a `ValueSource`. A scanner in streaming mode gives `error.BufferUnderrun`, where it used to hit an assertion: the decoders recurse and cannot resume in the middle of a value. A reader joins a payload that is cut at a refill.
 
+### Decisions made while implementing Goal 2
+
+Decided 2026-11-29. These follow from the decisions above, or fill in what the code had to settle. Overrule any of them.
+
+- **`ext_hook` sees every ext but timestamps**, the official types of msgpack++ included, as msgpack does for the ones it knows. A hook that wants a packed message as it is returns `ExtType(code, data)`.
+- **The stream of an `Unpacker` is msgpack's.** A skipped key keeps its value as the next value; `read_bytes(n)` returns what there is; an empty read from a file is the end for good; at the end, `unpack()` raises `OutOfData` and iteration stops, even inside a value. After `FormatError` every call raises again, as the bad byte stays. While a value is incomplete, the method that started it finishes it, and another one raises `ValueError`, as in msgpack.
+- **A hook that raises loses its container.** msgpack reads the elements of the container again as values of their own, through an artifact of its parser; the wrapper consumes the container and goes on after it.
+- **Length limits say what they are about**: `ValueError("5 exceeds max_str_len(4)")`, from a `too_long` field the scanner fills on `error.ValueTooLong`. An `Unpacker` takes its defaults from `max_buffer_size` as msgpack does; `unpackb` has no limits and takes neither `max_buffer_size`, `file_like`, nor `read_size`.
+- **A Debug build counts its blocks.** The allocator of the module counts in Debug, and `msgpackpp._live_allocations()` reports the blocks that are live. It found nothing in the end; the refcount probe found the list leaks.
+- **A `Decimal` is read from its text**, `-12345E-2`, which `Decimal()` takes exactly with the digits as they are, rather than from a tuple with an int per digit.
+- **A `memoryview` of bytes is a bin**, as in msgpack, and a `memoryview` of anything else is a typed array. `bytearray` is a bin. `strict_types` and compatible mode leave no typed array, since vanilla MessagePack has none.
+- **Python classes made in the module** (the exceptions, `ExtType`, `Timestamp`) are heap types that keep their module in a class attribute, because `PyType_GetModuleState` fails for a subclass made in Python.
+- **The name in `can not serialize`** is the one CPython uses, with the module for the types of CPython: `datetime.date`, `decimal.Decimal`, `array.array`. For a class made in Python it is `module.Class`, where CPython says `Class`.
+
 ### License
 
 Deferred. The repository has no `LICENSE` file, and one must be chosen before anything is published.
@@ -386,5 +353,5 @@ Deferred. The repository has no `LICENSE` file, and one must be chosen before an
 2. [x] Port the serializer, fix the bugs in 1.2, and wire up `zig build test`.
 3. [x] Build the deserializer: scanner, then value tree, then typed decoding.
 4. [x] Review Goal 1: fix what it found, take the optimizations that were measured, and settle the API.
-5. [ ] Python, in order: make `pack` crash-proof and define the type table; add `unpackb`/`Unpacker` (this needs the Zig deserializer), then `Packer`, then `ExtType`/`Timestamp`/exceptions.
-6. [ ] Cross-platform packaging, a pinned `ziglang`, and CI.
+5. [x] Python, in order: make `pack` crash-proof and define the type table; add `unpackb`/`Unpacker` (this needs the Zig deserializer), then `Packer`, then `ExtType`/`Timestamp`/exceptions. Then the formats of msgpack++ both ways, the tests, the README, and the packaging; see [Goal 2: Python wrapper](#goal-2-python-wrapper).
+6. [ ] CI, and a build of the wheel for each platform. The packaging itself is there: a pinned `ziglang`, `setup.py` on `zig build python`, and a `cp310-abi3` wheel.
