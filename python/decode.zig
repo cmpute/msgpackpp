@@ -92,7 +92,7 @@ pub fn checkHooks(options: *const Options) py.Error!void {
 }
 
 fn takeLength(target: *usize, value: *py.Object, function: [*:0]const u8, name: []const u8) py.Error!void {
-    if (c.PyLong_Check(value) == 0) return py.typeError("an integer is required");
+    if (!py.isA(value, py.dynamic.long_type)) return py.typeError("an integer is required");
     const size = c.PyLong_AsSsize_t(value);
     if (size < 0) {
         if (c.PyErr_Occurred() != null) return error.Python;
@@ -152,7 +152,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
         } else if (std.mem.eql(u8, name, "compatible_mode")) {
             options.compatible_mode = try truth(value);
         } else if (std.mem.eql(u8, name, "timestamp")) {
-            if (c.PyLong_Check(value) == 0) return py.typeError("an integer is required");
+            if (!py.isA(value, py.dynamic.long_type)) return py.typeError("an integer is required");
             const kind = c.PyLong_AsLong(value);
             if (kind < 0 or kind > 3) {
                 if (c.PyErr_Occurred() != null) return error.Python;
@@ -162,7 +162,7 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
         } else if (std.mem.eql(u8, name, "unicode_errors")) {
             if (py.isNone(value)) {
                 options.unicode_errors.clear();
-            } else if (c.PyUnicode_Check(value) != 0) {
+            } else if (py.isA(value, py.dynamic.unicode_type)) {
                 options.unicode_errors.set(value);
             } else {
                 return py.typeError("unicode_errors must be a str or None");
@@ -258,7 +258,7 @@ pub const Stream = struct {
                 d.scanner.endInput();
                 return false;
             }
-            if (c.PyBytes_Check(data) == 0) {
+            if (!py.isA(data, py.dynamic.bytes_type)) {
                 const name = try py.typeNameOf(data);
                 defer py.decref(name);
                 return py.formatError(py.dynamic.exc_type_error, "expected bytes, %s found", try py.utf8(name));
@@ -610,7 +610,7 @@ pub const Decoder = struct {
         defer py.decref(amount);
         const data = try py.callMethod(file, "read", .{amount});
         defer py.decref(data);
-        if (c.PyBytes_Check(data) == 0) {
+        if (!py.isA(data, py.dynamic.bytes_type)) {
             const name = try py.typeNameOf(data);
             defer py.decref(name);
             return py.formatError(py.dynamic.exc_type_error, "expected bytes, %s found", try py.utf8(name));
@@ -712,7 +712,7 @@ pub const Decoder = struct {
     /// Whether a key of a map is allowed.
     fn checkKey(self: *Decoder, key: *py.Object) Error!void {
         if (!self.options.strict_map_key) return;
-        if (c.PyUnicode_Check(key) != 0 or c.PyBytes_Check(key) != 0) return;
+        if (py.isA(key, py.dynamic.unicode_type) or py.isA(key, py.dynamic.bytes_type)) return;
         const name = try py.typeNameOf(key);
         defer py.decref(name);
         return py.formatError(py.dynamic.exc_value_error, "%s is not allowed for map key when strict_map_key=True", try py.utf8(name));
@@ -768,7 +768,7 @@ pub const Decoder = struct {
         }
         // The value of an entry.
         const key = frame.key.get().?;
-        if (c.PyDict_Check(container) != 0) {
+        if (py.isA(container, py.dynamic.dict_type)) {
             try py.dictSet(container, key, value);
             py.decref(value);
         } else {

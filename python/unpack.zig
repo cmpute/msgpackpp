@@ -223,7 +223,7 @@ fn feed(self: [*c]py.Object, data: *py.Object) py.Error!*py.Object {
     if (state.stream.file_like.get() != null) {
         return py.raise(py.dynamic.exc_assertion_error, "unpacker.feed() is not be able to use with `file_like`.");
     }
-    if (c.PyBytes_Check(data) == 0 and c.PyByteArray_Check(data) == 0 and c.PyMemoryView_Check(data) == 0) {
+    if (!py.isA(data, py.dynamic.bytes_type) and !py.isA(data, py.dynamic.bytearray_type) and !py.isA(data, py.dynamic.memoryview_type)) {
         const name = try py.typeNameOf(data);
         defer py.decref(name);
         return py.formatError(py.dynamic.exc_type_error, "a bytes-like object is required, not '%s'", try py.utf8(name));
@@ -324,7 +324,7 @@ fn readBytes(self: [*c]py.Object, count: *py.Object) py.Error!*py.Object {
     const state = try stateOf(self);
     try enter(state, "Unpacker.read_bytes() cannot be called while unpacking is in progress");
     defer state.busy = false;
-    if (c.PyLong_Check(count) == 0) return py.typeError("an integer is required");
+    if (!py.isA(count, py.dynamic.long_type)) return py.typeError("an integer is required");
     const n = c.PyLong_AsSsize_t(count);
     if (n < 0) {
         if (c.PyErr_Occurred() != null) return error.Python;
@@ -433,7 +433,7 @@ fn unpackFunction(module: *py.Object, args: [*c]py.Object, kwargs: [*c]py.Object
     try decode.takeOptions(empty, kwargs, name, &options, &file_like);
     try decode.checkHooks(&options);
 
-    if (c.PyBytes_Check(source) == 0 and c.PyByteArray_Check(source) == 0 and c.PyMemoryView_Check(source) == 0) {
+    if (!py.isA(source, py.dynamic.bytes_type) and !py.isA(source, py.dynamic.bytearray_type) and !py.isA(source, py.dynamic.memoryview_type)) {
         const type_name = try py.typeNameOf(source);
         defer py.decref(type_name);
         return py.formatError(py.dynamic.exc_type_error, "a bytes-like object is required, not '%s'", try py.utf8(type_name));

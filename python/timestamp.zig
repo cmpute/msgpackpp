@@ -66,13 +66,13 @@ const arg_names = [_][*:0]const u8{ "seconds", "nanoseconds" };
 
 /// Every call that takes seconds requires an int.
 fn secondsOf(o: *py.Object) py.Error!*py.Object {
-    if (c.PyLong_Check(o) == 0) return py.typeError("seconds must be an integer");
+    if (!py.isA(o, py.dynamic.long_type)) return py.typeError("seconds must be an integer");
     return o;
 }
 
 fn nanosecondsOf(o: *py.Object) py.Error!u32 {
     const out_of_range = "nanoseconds must be a non-negative integer less than 999999999.";
-    if (c.PyLong_Check(o) == 0) return py.valueError(out_of_range);
+    if (!py.isA(o, py.dynamic.long_type)) return py.valueError(out_of_range);
     const value = c.PyLong_AsUnsignedLong(o);
     if (value == std.math.maxInt(c_ulong) and c.PyErr_Occurred() != null) {
         // Negative, or larger than an unsigned long.

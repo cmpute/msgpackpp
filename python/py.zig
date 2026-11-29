@@ -560,7 +560,7 @@ pub inline fn bytesOf(o: *Object) Error![]const u8 {
 /// The bytes of any bytes-like object: a reference to `o` when it is a
 /// `bytes`, and a new object otherwise.
 pub fn bytesOfAny(o: *Object) Error!*Object {
-    if (c.PyBytes_CheckExact(o) != 0) {
+    if (isExact(o, dynamic.bytes_type)) {
         c.Py_IncRef(o);
         return o;
     }
@@ -605,6 +605,14 @@ pub fn isA(o: *Object, type_: *Type) bool {
     const own = typeOf(o);
     if (own == type_) return true;
     return c.PyType_IsSubtype(own, type_) != 0;
+}
+
+/// Whether `o` is exactly of the class `type_`, without the subclasses.
+/// The checks go through the dynamic table, because the C macros reach
+/// the types by data imports, which a Windows build of the limited
+/// flavor cannot take (see `initDynamic`).
+pub fn isExact(o: *Object, type_: *Type) bool {
+    return typeOf(o) == type_;
 }
 
 /// The truth of `a < b`.

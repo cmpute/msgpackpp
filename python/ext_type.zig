@@ -58,7 +58,7 @@ fn make(type_: [*c]py.Object, args: [*c]py.Object, kwargs: [*c]py.Object) py.Err
 
 /// The code of an `ExtType` from an int, which has to be in range.
 fn codeOf(code_object: *py.Object) py.Error!i8 {
-    if (c.PyLong_Check(code_object) == 0) return py.typeError("code must be int");
+    if (!py.isA(code_object, py.dynamic.long_type)) return py.typeError("code must be int");
     const code = c.PyLong_AsLong(code_object);
     if (code == -1 and c.PyErr_Occurred() != null) return error.Python;
     if (code < -128 or code > 127) return py.valueError("code must be -128~127");
@@ -67,7 +67,7 @@ fn codeOf(code_object: *py.Object) py.Error!i8 {
 
 /// The payload of an `ExtType`, which has to be bytes.
 fn dataOf(data: *py.Object) py.Error!*py.Object {
-    if (c.PyBytes_Check(data) == 0) return py.typeError("data must be bytes");
+    if (!py.isA(data, py.dynamic.bytes_type)) return py.typeError("data must be bytes");
     return data;
 }
 

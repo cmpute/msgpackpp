@@ -94,13 +94,13 @@ pub fn takeOptions(args: *py.Object, kwargs: ?*py.Object, function: [*:0]const u
         } else if (std.mem.eql(u8, name, "unicode_errors")) {
             if (py.isNone(value)) {
                 options.unicode_errors.clear();
-            } else if (c.PyUnicode_Check(value) != 0) {
+            } else if (py.isA(value, py.dynamic.unicode_type)) {
                 options.unicode_errors.set(value);
             } else {
                 return py.typeError("unicode_errors must be a str or None");
             }
         } else if (std.mem.eql(u8, name, "buf_size")) {
-            if (c.PyLong_Check(value) == 0) return py.typeError("an integer is required");
+            if (!py.isA(value, py.dynamic.long_type)) return py.typeError("an integer is required");
             const size = c.PyLong_AsSsize_t(value);
             if (size < 0) {
                 if (c.PyErr_Occurred() != null) return error.Python;
@@ -261,7 +261,7 @@ pub fn packValue(state: *PackerState, root: *py.Object) py.Error!void {
 
 /// A borrowed element of a list or a tuple.
 fn element(sequence: *py.Object, index: usize) py.Error!*py.Object {
-    if (c.PyList_Check(sequence) != 0) return py.listItem(sequence, index);
+    if (py.isA(sequence, py.dynamic.list_type)) return py.listItem(sequence, index);
     return py.tupleItem(sequence, index);
 }
 
@@ -273,9 +273,9 @@ fn element(sequence: *py.Object, index: usize) py.Error!*py.Object {
 /// stack instead: whatever happens to the dict later, they stay.
 fn open(state: *PackerState, object: *py.Object) py.Error!bool {
     const strict = state.options.strict_types;
-    const is_list = c.PyList_Check(object) != 0 and (!strict or c.PyList_CheckExact(object) != 0);
-    const is_tuple = !is_list and !strict and c.PyTuple_Check(object) != 0;
-    const is_dict = !is_list and !is_tuple and c.PyDict_Check(object) != 0 and (!strict or c.PyDict_CheckExact(object) != 0);
+    const is_list = py.isA(object, py.dynamic.list_type) and (!strict or py.isExact(object, py.dynamic.list_type));
+    const is_tuple = !is_list and !strict and py.isA(object, py.dynamic.tuple_type);
+    const is_dict = !is_list and !is_tuple and py.isA(object, py.dynamic.dict_type) and (!strict or py.isExact(object, py.dynamic.dict_type));
     if (!is_list and !is_tuple and !is_dict) return false;
     // The size of the dict itself, not what a subclass says.
     const count: usize = if (is_dict) @intCast(c.PyDict_Size(object)) else try py.lengthOf(object);
@@ -370,10 +370,10 @@ fn writeBytes(state: *PackerState, data: []const u8) py.Error!void {
 /// Whether `o` is a `bytes`, a `bytearray`, or a `memoryview` of bytes. A
 /// memoryview of anything else is a typed array, which comes later.
 fn isBytes(o: *py.Object, strict: bool) py.Error!bool {
-    if (c.PyMemoryView_Check(o) != 0) return isByteView(o);
-    const exact = c.PyBytes_CheckExact(o) != 0 or c.PyByteArray_CheckExact(o) != 0;
+    if (py.isA(o, py.dynamic.memoryview_type)) return isByteView(o);
+    const exact = py.isExact(o, py.dynamic.bytes_type) or py.isExact(o, py.dynamic.bytearray_type);
     if (strict) return exact;
-    return exact or c.PyBytes_Check(o) != 0 or c.PyByteArray_Check(o) != 0;
+    return exact or py.isA(o, py.dynamic.bytes_type) or py.isA(o, py.dynamic.bytearray_type);
 }
 
 /// Writes a value of one of the exact types of CPython, which is nearly
@@ -444,13 +444,13 @@ fn writeOther(state: *PackerState, object: *py.Object) (py.Error || error{Unsupp
     const stream = &state.stream;
     const strict = state.options.strict_types;
 
-    if (c.PyBool_Check(object) != 0) {
+    if (py.isA(object, py.dynamic.bool_type)) {
         stream.write(object == py.yes()) catch |err| return raise(err);
-    } else if (c.PyLong_Check(object) != 0 and (!strict or c.PyLong_CheckExact(object) != 0)) {
+    } else if (py.isA(object, py.dynamic.long_type) and (!strict or py.isExact(object, py.dynamic.long_type))) {
         try writeExact(state, .int, object);
-    } else if (c.PyFloat_Check(object) != 0 and (!strict or c.PyFloat_CheckExact(object) != 0)) {
+    } else if (py.isA(object, py.dynamic.float_type) and (!strict or py.isExact(object, py.dynamic.float_type))) {
         try writeExact(state, .float, object);
-    } else if (c.PyUnicode_Check(object) != 0 and (!strict or c.PyUnicode_CheckExact(object) != 0)) {
+    } else if (py.isA(object, py.dynamic.unicode_type) and (!strict or py.isExact(object, py.dynamic.unicode_type))) {
         try writeExact(state, .str, object);
     } else if (try isBytes(object, strict)) {
         const bytes = try py.bytesOfAny(object);
@@ -570,7 +570,7 @@ fn writeDecimal(state: *PackerState, object: *py.Object) py.Error!bool {
     const negative = (try py.intAs(i64, sign)) != 0;
 
     // What is not finite has a string where the exponent would be.
-    if (c.PyLong_Check(exponent) == 0) {
+    if (!py.isA(exponent, py.dynamic.long_type)) {
         const kind = try py.utf8(exponent);
         const infinity = kind.len > 0 and (kind[0] == 'F' or kind[0] == 'f');
         const value: f64 = if (infinity)
@@ -1036,7 +1036,7 @@ fn packMethod(self: [*c]py.Object, object: [*c]py.Object) py.Error!*py.Object {
 
 /// The length of an array or a map that a header declares.
 fn headerCount(size: [*c]py.Object, what: [*:0]const u8) py.Error!usize {
-    if (c.PyLong_Check(size) == 0) return py.typeError("an integer is required");
+    if (!py.isA(size, py.dynamic.long_type)) return py.typeError("an integer is required");
     const value = c.PyLong_AsLongLong(size);
     if (value == -1 and c.PyErr_Occurred() != null) {
         c.PyErr_Clear();
@@ -1121,7 +1121,7 @@ fn packExtType(self: [*c]py.Object, args: [*c]py.Object) py.Error!*py.Object {
     try writable(state);
     if ((try py.sizeOf(args)) != 2) return py.typeError("pack_ext_type() takes exactly 2 arguments");
     const code_object = try py.tupleItem(args, 0);
-    if (c.PyLong_Check(code_object) == 0) return py.typeError("an integer is required");
+    if (!py.isA(code_object, py.dynamic.long_type)) return py.typeError("an integer is required");
     const code = c.PyLong_AsLong(code_object);
     if (code == -1 and c.PyErr_Occurred() != null) {
         c.PyErr_Clear();
