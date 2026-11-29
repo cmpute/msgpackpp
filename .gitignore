@@ -1,2 +1,4 @@
 .zig-cache
-zig-outlibmsgpackpp.so
+zig-out
+wheelhouse
+libmsgpackpp.so
