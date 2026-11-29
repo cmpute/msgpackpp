@@ -100,6 +100,7 @@ The arbitrary floating point numbers are represented as `mantissa*base^expn`. Th
     Encoders write `expn` as a big-endian two's complement integer without redundant sign bytes, and they leave the leading zero bytes out of the mantissa. Decoders accept both.
     A value of zero has an empty mantissa. Its sign bit may be set, which keeps a negative zero distinct from a positive one.
     An ap_float that comes from a binary float has an odd mantissa, so that the same number gives the same bytes whatever the width of the float it came from.
+    The `x1` form takes from one to eight bytes of exponent. The compact form already holds the exponents that need none, so an `x1` form with an empty `expn` is malformed.
 
 > Some binary float formats like float16(fp16), brainfloat16(bf16), etc. are not included in the specs. The format of these kinds are evolving along the time. Please use user-defined extension types (with type id >= 0) to support these float formats, or convert them to a arbitrary precision representation.
 

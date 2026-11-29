@@ -31,11 +31,10 @@ This document describes the MessagePack++ type system, MessagePack++ formats and
 
 > MessagePack++ is now in alpha-stage.
 
-The majority of MessagePack++ spec is considered stable when it's officially released (with the git tag "stable"), and there is no versioning on MessagePack++ itself because it is frozen. However, the extension types (especially the officially reserved section) can be updated, therefore the versioning on MessagePack++ is actually on the extension definitions.
+The majority of MessagePack++ spec is considered stable when it's officially released (with the git tag "stable"). The spec has two parts with two lifecycles:
 
-TODO: consider versioning by date (year-month like 2502), but this will requires the spec to be fully backward compatible
-
-TODO: the stable part is spec-basic.md, the versioned part is spec-ext.md
+- `spec-basic.md` is the stable part. It is frozen when MessagePack++ is officially released, and does not change afterwards.
+- `spec-ext.md` is the versioned part. The extension types, especially the officially reserved ones, can still be added and refined after the release, so it is versioned by the date of its last change, the year and month (like `2502` for February 2025). A new version adds extension types, and changes existing ones only backward compatibly: whatever a decoder of one version reads, the decoders of the later versions read the same way.
 
 ## Compatibility
 
@@ -107,6 +106,7 @@ String       | str format family (fixstr or str 8/16/32)
 Binary       | bin format family (bin 8/16/32/64)
 Array        | array format family (fixarray or array 16/32)
 Map          | map format family (fixmap or map 16/32)
+Timestamp    | timestamp format family (timestamp 32 in fixext 4, timestamp 64 in fixext 8, or timestamp 96 in ext 8)
 Extension    | ext format family (fixext or ext 8/16/32/64)
 
 If an object can be represented in multiple possible output formats, serializers SHOULD use the format which represents the data in the smallest number of bytes.
@@ -140,8 +140,13 @@ complex 64 and complex 128                                            | Complex
 fixstr and str 8/16/32                                               | String
 bin 8/16/32/64                                                       | Binary
 fixarray and array 16/32                                             | Array
-fixmap map 16/32                                                     | Map
+fixmap, map 16/32                                                    | Map
+timestamp (fixext 4, fixext 8, or ext 8 of ext id -1)                | Timestamp
+apint (ext of id -2 or -3)                                           | Integer
+apfloat (ext of id -4)                                               | Float
 fixext and ext 8/16/32/64                                            | Extension
+
+The type system has no type of its own for the rest of the official extension types — ap_decimal (`-5`), the containers packed_msg (`-9`) and deflated_msg (`-10`), and the typed arrays (`-11` to `-14`) — so an implementation gives them the types its language has for them: a decimal type, the message inside, an array library. An extension id that an implementation does not know stays Extension.
 
 ### Recommended behavior for MessagePack compatible mode
 

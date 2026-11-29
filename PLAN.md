@@ -407,7 +407,7 @@ Decided 2026-11-29: Apache 2.0 — `LICENSE` at the root, `license = "Apache-2.0
 ### Defaults taken without confirmation
 
 - **Spec wording for the smallest format.** The SHOULD in `spec/spec.md` is read as applying among the msgpack-compatible formats. Using apint or ap_float when it is smaller is the compact option from decision 2.
-- **Details of the ap number formats**, to add to `spec/spec-ext.md`: `expn` is big-endian two's complement with no redundant sign bytes. Zero has an empty mantissa, and decoders also accept a single `0x00`. Negative zero is allowed. Decoders accept `x1` with zero exponent bytes.
+- **Details of the ap number formats**, in `spec/spec-ext.md`: `expn` is big-endian two's complement with no redundant sign bytes. Zero has an empty mantissa, and decoders also accept a single `0x00`. Negative zero is allowed. The `x1` form takes one to eight exponent bytes, and an empty one is malformed; an earlier draft of this note said decoders accept it, which the reference implementation does not.
 - **Spec corrections.** The fixext id range is -8 to 7, the second ap_decimal diagram is labelled -4, the `EE` codes are `10` and `11`, and the conversion tables in `spec/spec.md` get rows for complex, bin 64, ext 64 and the official ext types.
 - **Dead code removed.** `bit_array = -6` in `common.zig` is not defined by the spec, because bool arrays use the typed-array tag. `MarkerValue` is unused.
 - **Signatures.** The current `pack(o) -> bytes` is replaced by msgpack's `packb(o) -> bytes` and `pack(o, stream)`.
