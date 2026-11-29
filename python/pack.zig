@@ -946,7 +946,9 @@ fn dealloc(self: [*c]py.Object) callconv(.c) void {
     if (object.state) |state| state.deinit();
     object.state = null;
     const type_ = py.typeOf(@ptrCast(self));
-    const free: ?*const fn (?*anyopaque) callconv(.c) void = @ptrCast(c.PyType_GetSlot(type_, c.Py_tp_free));
+    // AArch64 keeps functions on four-byte boundaries, which the cast has
+    // to say; x86-64 does not, which is why this compiles there without it.
+    const free: ?*const fn (?*anyopaque) callconv(.c) void = @ptrCast(@alignCast(c.PyType_GetSlot(type_, c.Py_tp_free)));
     if (free) |f| f(@ptrCast(self));
     py.decref(py.asObject(type_));
 }
