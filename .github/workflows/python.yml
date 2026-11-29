@@ -73,14 +73,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      # Without merge-multiple the files land in a directory named after
+      # the artifact, which --find-links does not descend into.
       - uses: actions/download-artifact@v4
         with:
           pattern: wheel-limited-${{ matrix.os }}
           path: dist/limited
+          merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           pattern: wheel-full-${{ matrix.os }}
           path: dist/full
+          merge-multiple: true
       - run: python -m pip install pytest msgpack
       # pip takes the wheel for the interpreter at hand. On any Python but
       # the one the full wheel was built for, that is the one with the
