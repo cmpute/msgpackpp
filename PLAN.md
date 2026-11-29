@@ -51,6 +51,7 @@ Unchanged in 0.17, no action needed: `@typeInfo(...).int` and `.pointer`, `ptr_i
 
 - [x] complex 64 and complex 128 (`0xd4`, `0xd5`), from `std.math.Complex(f16)`, `(f32)`, and `(f64)`.
 - [x] Timestamp ext (-1) in all three sizes, in the smallest format that holds the value.
+- [ ] Timestamp 16, whole days since the epoch, which the spec now defines; the implementation still has the three sizes.
 - [x] ap_float (-4) and ap_decimal (-5), as the carrier types of [Decisions](#decisions). `f16`, `f80`, and `f128` are written as exact ap_float values.
 - [x] packed_msg (-9): `Ext.packedMsg`. deflated_msg (-10): `pack.packDeflatedAlloc`, with `ext.deflate` and `ext.inflate` on top of `std.compress.flate`. The inflate side is checked against a stream made by zlib.
 - [ ] The `.mppk` file convention. Nothing in the code reads or writes files, so the convention is only documented in the spec.
