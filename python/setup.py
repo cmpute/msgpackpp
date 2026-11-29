@@ -67,6 +67,13 @@ class build_zig(build_ext):
                 "-Dpython-api=full",
                 "-Dpython-ext-suffix=" + sysconfig.get_config_var("EXT_SUFFIX"),
             ]
+        if sys.platform == "win32":
+            # lld-link resolves the C API against the import library of the
+            # interpreter, next to the interpreter itself (a venv has none).
+            command += [
+                "-Dpython-libs-dir=" + str(Path(sys.base_prefix) / "libs"),
+                "-Dpython-lib-name=python%d%d" % (sys.version_info[0], sys.version_info[1]),
+            ]
         elif os.environ.get("MSGPACKPP_TARGET"):
             command += ["-Dtarget=" + os.environ["MSGPACKPP_TARGET"]]
         subprocess.check_call(command, cwd=ROOT)

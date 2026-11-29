@@ -69,6 +69,24 @@ pub fn build(b: *std.Build) !void {
         },
     });
     const library = b.addLibrary(.{ .linkage = .dynamic, .name = "msgpackpp", .root_module = extension });
+    switch (target.result.os.tag) {
+        // A Mach-O extension resolves the symbols of the interpreter when
+        // it is loaded, as every Python extension on macOS does. Without
+        // this the linker refuses the file: no library on the machine has
+        // the symbols of the C API.
+        .macos, .tvos, .watchos, .visionos, .ios => library.linker_allow_shlib_undefined = true,
+        // On Windows the import library of the interpreter resolves the C
+        // API at build time, and its DLL has the symbols at load.
+        .windows => {
+            const libs_dir = b.option([]const u8, "python-libs-dir", "The directory that holds the import library of the interpreter") orelse {
+                python_step.dependOn(&b.addFail("a build for Windows needs -Dpython-libs-dir=<the directory of pythonXY.lib>").step);
+                return;
+            };
+            extension.addLibraryPath(.{ .cwd_relative = libs_dir });
+            extension.linkSystemLibrary(b.option([]const u8, "python-lib-name", "The name of the import library, pythonXY, without the extension") orelse "python3", .{});
+        },
+        else => {},
+    }
     const filename = switch (api) {
         .limited => if (target.result.os.tag == .windows) "msgpackpp.pyd" else "msgpackpp.abi3.so",
         // The name the interpreter looks for, which tells its version.
