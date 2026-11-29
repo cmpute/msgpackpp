@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 const big_endian = std.builtin.Endian.big;
 const common = @import("common.zig");
-pub const ExtMarker = common.ExtMarker;
+const ExtMarker = common.ExtMarker;
 
 /// A raw extension value.
 pub const Ext = struct {
@@ -41,7 +41,11 @@ pub const DeflateLevel = enum {
 
 /// Compresses bytes with deflate (RFC 1951) as a raw stream, without header
 /// or checksum. That is what a deflated_msg extension holds.
-pub fn deflate(allocator: Allocator, bytes: []const u8, level: DeflateLevel) ![]u8 {
+///
+/// Fails only for want of memory.
+pub const DeflateError = error{OutOfMemory};
+
+pub fn deflate(allocator: Allocator, bytes: []const u8, level: DeflateLevel) DeflateError![]u8 {
     const window = try allocator.alloc(u8, flate.max_window_len);
     defer allocator.free(window);
     var output: std.Io.Writer.Allocating = try .initCapacity(allocator, 4096);
@@ -51,18 +55,31 @@ pub fn deflate(allocator: Allocator, bytes: []const u8, level: DeflateLevel) ![]
         .default => flate.Compress.Options.default,
         .best => flate.Compress.Options.best,
     };
-    var compressor = try flate.Compress.init(&output.writer, window, .raw, options);
-    try compressor.writer.writeAll(bytes);
-    try compressor.finish();
+    // The compressor writes to a writer that fails only when it cannot grow.
+    var compressor = flate.Compress.init(&output.writer, window, .raw, options) catch return error.OutOfMemory;
+    compressor.writer.writeAll(bytes) catch return error.OutOfMemory;
+    compressor.finish() catch return error.OutOfMemory;
     return output.toOwnedSlice();
 }
 
+/// Why a deflate stream could not be expanded: it is malformed or cut off,
+/// or memory ran out.
+pub const InflateError = Allocator.Error || flate.Decompress.Error;
+
 /// Expands a raw deflate stream, as made by `deflate` or zlib with
 /// `wbits = -15`.
-pub fn inflate(allocator: Allocator, bytes: []const u8) ![]u8 {
+pub fn inflate(allocator: Allocator, bytes: []const u8) InflateError![]u8 {
     var input = std.Io.Reader.fixed(bytes);
     var decompressor = flate.Decompress.init(&input, .raw, &.{});
-    return decompressor.reader.allocRemaining(allocator, .unlimited);
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
+    decompressor.reader.appendRemainingUnlimited(allocator, &output) catch |err| switch (err) {
+        // A reader reports every failure as `ReadFailed`. The decompressor
+        // keeps the cause.
+        error.ReadFailed => return decompressor.err orelse error.ReadFailed,
+        else => |other| return other,
+    };
+    return output.toOwnedSlice(allocator);
 }
 
 /// The timestamp extension type: an instant on the UTC timeline, counted from
@@ -140,12 +157,14 @@ pub const Timestamp = struct {
         return self.encodeAs(self.smallestFormat());
     }
 
-    /// Returns null when this timestamp does not fit `format`.
+    /// Returns null when this timestamp does not fit `format`: the seconds
+    /// are out of its range, or it has nanoseconds and the format has none.
     pub fn encodeAs(self: Timestamp, format: Format) ?Encoded {
         if (self.nanoseconds > max_nanoseconds) return null;
         var bytes: [max_size]u8 = undefined;
         switch (format) {
             .bits32 => {
+                if (self.nanoseconds != 0) return null;
                 const seconds = std.math.cast(u32, self.seconds) orelse return null;
                 std.mem.writeInt(u32, bytes[0..4], seconds, big_endian);
             },
@@ -217,16 +236,30 @@ pub fn apintToInt(comptime T: type, negative: bool, data: []const u8) ?T {
 fn apintToIntSmall(comptime T: type, negative: bool, data: []const u8) ?T {
     const info = @typeInfo(T).int;
     const Magnitude = @Int(.unsigned, info.bits + 1);
-    if (data.len > (info.bits + 7) / 8 + 1) return null;
+    // Leading zero bytes are not part of the value. What remains of it has
+    // to fit two bytes, like the magnitude of the narrowest type.
     var value: u128 = 0;
-    var significant = false;
+    var significant: usize = 0;
     for (data) |byte| {
-        if (!significant and byte == 0) continue;
-        significant = true;
+        if (significant == 0 and byte == 0) continue;
+        significant += 1;
+        if (significant > 2) return null;
         value = (value << 8) | byte;
     }
     if (value > std.math.maxInt(Magnitude)) return null;
     return fitMagnitude(T, negative, @as(Magnitude, @intCast(value)));
+}
+
+/// A base-2 mantissa without the zero bytes at its end, and how many were
+/// cut. In base 2 those bytes only move the value into the exponent. In base
+/// 10 a byte is 256, which is not a power of the base, so there they are part
+/// of the value.
+const Trimmed = struct { mantissa: []const u8, cut: usize };
+
+fn trimTrailingZeros(mantissa: []const u8) Trimmed {
+    var end = mantissa.len;
+    while (end > 0 and mantissa[end - 1] == 0) end -= 1;
+    return .{ .mantissa = mantissa[0..end], .cut = mantissa.len - end };
 }
 
 /// Turns a magnitude into `T`, with the sign applied.
@@ -261,6 +294,10 @@ pub fn ApNumber(comptime base: u8) type {
     return struct {
         const Self = @This();
 
+        comptime {
+            if (base != 2 and base != 10) @compileError("the base of an arbitrary-precision number is 2 or 10, not " ++ std.fmt.comptimePrint("{d}", .{base}));
+        }
+
         pub const number_base = base;
 
         /// The extension type code of this number.
@@ -294,16 +331,10 @@ pub fn ApNumber(comptime base: u8) type {
             return buf[8 - exponentSize(self.exponent) ..];
         }
 
-        pub const Decoded = struct {
-            negative: bool,
-            exponent: i64,
-            /// Leading zero bytes of the mantissa are skipped.
-            mantissa: []const u8,
-        };
-
-        /// Parses a payload. Returns null when it is malformed or its exponent
-        /// does not fit in `i64`.
-        pub fn decode(data: []const u8) ?Decoded {
+        /// Parses a payload. Returns null when it is malformed: an exponent
+        /// field that is no byte or more than eight bytes long. Leading zero
+        /// bytes of the mantissa are skipped.
+        pub fn decode(data: []const u8) ?Self {
             if (data.len == 0) return null;
             const first = data[0];
             const negative = first & 0x80 != 0;
@@ -312,8 +343,9 @@ pub fn ApNumber(comptime base: u8) type {
             if (first & 0x40 == 0) {
                 exponent = @as(i8, @bitCast(first << 2)) >> 2;
             } else {
+                // The exponent takes from one to eight bytes.
                 const exponent_size: usize = first & 0x3f;
-                if (exponent_size > 8 or exponent_size > rest.len) return null;
+                if (exponent_size == 0 or exponent_size > 8 or exponent_size > rest.len) return null;
                 // The sign of a big-endian two's complement integer is the
                 // top bit of its first byte.
                 var buf: [8]u8 = @splat(if (rest[0] & 0x80 != 0) 0xff else 0x00);
@@ -332,10 +364,14 @@ pub fn ApNumber(comptime base: u8) type {
         }
 
         /// Decomposes a binary float exactly: `value == mantissa * 2^exponent`.
+        /// Only `ApFloat` has this method, since the base has to be 2.
         /// Returns null for NaN and infinities, which ap_float cannot carry,
         /// and when `buf` is too small for the mantissa. `(@bitSizeOf(F) + 7) / 8`
         /// bytes are always enough. The mantissa references `buf`.
         pub fn fromFloat(comptime F: type, value: F, buf: []u8) ?Self {
+            comptime {
+                if (base != 2) @compileError("fromFloat decomposes a binary float, so it is defined on ApFloat only");
+            }
             const fractional_bits = std.math.floatFractionalBits(F);
             const mantissa_bits = std.math.floatMantissaBits(F);
             const exponent_bits = std.math.floatExponentBits(F);
@@ -387,43 +423,56 @@ pub fn ApNumber(comptime base: u8) type {
         /// result is exact: ap_float never rounds silently.
         pub fn toFloat(self: Self, comptime F: type) ?F {
             if (base != 2) return null;
-            var sig = mantissaToInt(self.mantissa) orelse return null;
+            // Zero bytes at the end of the mantissa only raise the exponent.
+            const trimmed = trimTrailingZeros(self.mantissa);
+            var sig = mantissaToInt(trimmed.mantissa) orelse return null;
             if (sig == 0) return if (self.negative) -@as(F, 0.0) else @as(F, 0.0);
 
             const fractional_bits = std.math.floatFractionalBits(F);
             const trailing: u8 = @ctz(sig);
             sig >>= @intCast(trailing);
-            const exponent = self.exponent + trailing;
+            // More bits than the float holds can never come out exact.
             if (@as(usize, 128) - @clz(sig) > fractional_bits + 1) return null;
+            // The additions cannot overflow in 128 bits, and a value outside
+            // this range is not a finite float of any width.
+            const exponent: i128 = @as(i128, self.exponent) + 8 * @as(i128, trimmed.cut) + trailing;
             if (exponent < -100_000 or exponent > 100_000) return null;
 
-            const result: F = std.math.ldexp(@as(F, @floatFromInt(sig)), @intCast(exponent));
-            if (!std.math.isFinite(result)) return null;
+            const magnitude: F = std.math.ldexp(@as(F, @floatFromInt(sig)), @intCast(exponent));
+            if (!std.math.isFinite(magnitude)) return null;
 
             // The conversion is exact only when taking the result apart again
             // gives the same significand and exponent. This catches values
             // that land in the denormal range and lose bits.
             var buf: [16]u8 = undefined;
-            const back = fromFloat(F, result, &buf) orelse return null;
+            const back = fromFloat(F, magnitude, &buf) orelse return null;
             var back_sig = mantissaToInt(back.mantissa) orelse return null;
             const back_trailing: u8 = @ctz(back_sig);
             back_sig >>= @intCast(back_trailing);
-            const exact = back_sig == sig and back.exponent + back_trailing == exponent;
-            return if (exact) result else null;
+            if (back_sig != sig or back.exponent + back_trailing != exponent) return null;
+            return if (self.negative) -magnitude else magnitude;
         }
 
         /// Converts to an integer. Returns null unless the value is an integer
-        /// that fits in `T`.
+        /// that fits in `T`. A negative exponent is fine while it divides
+        /// evenly, as in `200 * 10^-2`.
         pub fn toInt(self: Self, comptime T: type) ?T {
-            var value: u128 = mantissaToInt(self.mantissa) orelse return null;
+            const trimmed: Trimmed = if (base == 2) trimTrailingZeros(self.mantissa) else .{ .mantissa = self.mantissa, .cut = 0 };
+            var value: u128 = mantissaToInt(trimmed.mantissa) orelse return null;
             if (value == 0) return 0;
-            if (self.exponent < 0) return null;
-            var e: i64 = 0;
-            while (e < self.exponent) : (e += 1) {
+            var exponent: i128 = @as(i128, self.exponent) + 8 * @as(i128, trimmed.cut);
+
+            // Each step divides or multiplies, so both loops end within 128
+            // steps: the value shrinks to one, or no longer fits.
+            while (exponent < 0) : (exponent += 1) {
+                if (value % base != 0) return null;
+                value /= base;
+            }
+            while (exponent > 0) : (exponent -= 1) {
                 value = std.math.mul(u128, value, base) catch return null;
             }
             if (self.negative) {
-                const min_magnitude = @as(u128, std.math.maxInt(i128)) + 1;
+                const min_magnitude: u128 = @as(u128, std.math.maxInt(i128)) + 1;
                 if (value > min_magnitude) return null;
                 const signed: i128 = if (value == min_magnitude)
                     std.math.minInt(i128)
@@ -545,6 +594,19 @@ pub fn TypedArray(comptime T: type) type {
     };
 }
 
+/// The width in bytes of an encoded dimension of a typed array.
+pub const DimSize = enum(u2) {
+    one = 0,
+    two,
+    four,
+    eight,
+
+    /// The number of bytes.
+    pub fn bytes(self: DimSize) usize {
+        return @as(usize, 1) << @backingInt(self);
+    }
+};
+
 /// A decoded typed-array payload. The data is still in the byte order of the
 /// wire and is not copied.
 pub const TypedArrayHeader = struct {
@@ -557,18 +619,20 @@ pub const TypedArrayHeader = struct {
     ndim: usize,
     /// The encoded dimensions: `ndim` big-endian integers of `dim_size` bytes.
     dims: []const u8,
-    dim_size: u8,
+    dim_size: DimSize,
     /// The element bytes. Booleans are packed from the least significant bit
     /// of each byte.
     data: []const u8,
 
+    /// A dimension of the array.
     pub fn dim(self: TypedArrayHeader, index: usize) u64 {
-        const bytes = self.dims[index * self.dim_size ..][0..self.dim_size];
+        const width = self.dim_size.bytes();
+        const bytes = self.dims[index * width ..][0..width];
         return switch (self.dim_size) {
-            1 => bytes[0],
-            2 => std.mem.readInt(u16, bytes[0..2], big_endian),
-            4 => std.mem.readInt(u32, bytes[0..4], big_endian),
-            else => std.mem.readInt(u64, bytes[0..8], big_endian),
+            .one => bytes[0],
+            .two => std.mem.readInt(u16, bytes[0..2], big_endian),
+            .four => std.mem.readInt(u32, bytes[0..4], big_endian),
+            .eight => std.mem.readInt(u64, bytes[0..8], big_endian),
         };
     }
 
@@ -579,6 +643,13 @@ pub const TypedArrayHeader = struct {
             count = std.math.mul(u64, count, self.dim(index)) catch return null;
         }
         return count;
+    }
+
+    /// The number of data bytes that `count` elements take. Returns null when
+    /// it overflows.
+    pub fn byteCount(self: TypedArrayHeader, count: u64) ?u64 {
+        if (self.bools) return (std.math.add(u64, count, 7) catch return null) / 8;
+        return std.math.mul(u64, count, self.elem.size()) catch return null;
     }
 
     /// Parses the payload of a typed-array extension. Returns null when the
@@ -598,7 +669,8 @@ pub const TypedArrayHeader = struct {
         const size_code: u2 = @truncate(first >> 4);
         const little_endian = first & 0x08 != 0;
         const column_major = first & 0x04 != 0;
-        const dim_size: u8 = @as(u8, 1) << @as(u3, @truncate(first));
+        // The two lowest bits give the width of a dimension.
+        const dim_size: DimSize = @fromBackingInt(@intCast(@as(u2, @truncate(first))));
 
         // uint8 with the little-endian flag is an array of booleans.
         const bools = kind == .uint and size_code == 0 and little_endian;
@@ -615,7 +687,7 @@ pub const TypedArrayHeader = struct {
             rest = rest[1..];
         }
 
-        const dims_len = ndim * @as(usize, dim_size);
+        const dims_len = ndim * dim_size.bytes();
         if (rest.len < dims_len) return null;
         const header = TypedArrayHeader{
             .elem = elem,
@@ -628,11 +700,7 @@ pub const TypedArrayHeader = struct {
             .data = rest[dims_len..],
         };
         const count = header.elemCount() orelse return null;
-        const data_len = if (bools)
-            (count + 7) / 8
-        else
-            std.math.mul(u64, count, header.elem.size()) catch return null;
-        if (header.data.len != data_len) return null;
+        if (header.data.len != (header.byteCount(count) orelse return null)) return null;
         return header;
     }
 };

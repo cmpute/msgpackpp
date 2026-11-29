@@ -2,6 +2,7 @@
 //!
 //! Expected bytes for the vanilla formats were produced by msgpack-python
 //! 1.2.4. The bytes MessagePack++ adds were derived from the specification.
+//! The extension types have their own tests in `ext_test.zig`.
 
 const std = @import("std");
 const expect = std.testing.expect;
@@ -11,6 +12,7 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
 const pack = @import("pack.zig");
 const ext = @import("ext.zig");
+const ExtMarker = @import("common.zig").ExtMarker;
 const Ext = ext.Ext;
 const Timestamp = ext.Timestamp;
 const TypedArray = ext.TypedArray;
@@ -317,16 +319,6 @@ test "pack: timestamp" {
     try expectPackedOptions("D6FF00000001", Timestamp.fromUnix(1), .{ .compatible_mode = true });
     try expectPackedOptions("D7FF0000001400000001", Timestamp.init(1, 5).?, .{ .compatible_mode = true });
     try expectPackedOptions("C70CFF00000000FFFFFFFFFFFFFFFF", Timestamp.fromUnix(-1), .{ .compatible_mode = true });
-
-    const encoded = Timestamp.init(-5, 123456789).?.encode().?;
-    const round_trip = Timestamp.decode(encoded.bytes[0..encoded.len]).?;
-    try expectEqual(@as(i64, -5), round_trip.seconds);
-    try expectEqual(@as(u32, 123456789), round_trip.nanoseconds);
-    try expect(Timestamp.init(0, Timestamp.max_nanoseconds + 1) == null);
-    try expectEqual(@as(i128, -500000000), Timestamp.init(-1, 500000000).?.toUnixNano());
-    const back = Timestamp.fromUnixNano(-500000000).?;
-    try expectEqual(@as(i64, -1), back.seconds);
-    try expectEqual(@as(u32, 500000000), back.nanoseconds);
 }
 
 test "pack: ap numbers" {
@@ -344,53 +336,9 @@ test "pack: ap numbers" {
     try expectPacked("D81B00", ext.ApDecimal{ .negative = false, .mantissa = &.{ 0, 0 }, .exponent = 0 });
     try expectPacked("D81B80", ext.ApDecimal{ .negative = true, .mantissa = &.{}, .exponent = 0 });
 
-    // A float decomposes exactly, and converts back only when that is exact.
     var buf: [16]u8 = undefined;
     const tenth = ext.ApFloat.fromFloat(f64, 0.1, &buf).?;
     try expectPacked("D89C41C90CCCCCCCCCCCCD", tenth);
-    try expectEqual(@as(f64, 0.1), tenth.toFloat(f64).?);
-    try expect(tenth.toFloat(f32) == null);
-    try expect(tenth.toInt(i64) == null);
-    try expect(ext.ApFloat.fromFloat(f64, std.math.nan(f64), &buf) == null);
-    try expect(ext.ApFloat.fromFloat(f64, std.math.inf(f64), &buf) == null);
-
-    const exact = ext.ApFloat{ .negative = false, .mantissa = &.{3}, .exponent = -1 };
-    try expectEqual(@as(f64, 1.5), exact.toFloat(f64).?);
-    try expectEqual(@as(f16, 1.5), exact.toFloat(f16).?);
-    try expect(exact.toInt(i64) == null);
-    const wide = ext.ApFloat{ .negative = false, .mantissa = "\xff\xff\xff\xff\xff\xff\xff\xff", .exponent = -64 };
-    try expect(wide.toFloat(f64) == null);
-    const whole = ext.ApDecimal{ .negative = true, .mantissa = &.{ 0x01, 0x00 }, .exponent = 3 };
-    try expectEqual(@as(i64, -256000), whole.toInt(i64).?);
-
-    for ([_][]const u8{
-        "\x3c\x18",
-        "\x42\x00\xc8\x01",
-        "\xc2\xff\x38\x01",
-        "\x41\x28\x01",
-        "\xbe\x96",
-        "\x00",
-        "\x80",
-        "\x3f\x01",
-    }) |payload| {
-        const decoded = ext.ApFloat.decode(payload) orelse return error.TestUnexpectedResult;
-        try expect(decoded.mantissa.len <= 1);
-        // Encoding the fields again gives the same payload.
-        const number = ext.ApFloat{ .negative = decoded.negative, .mantissa = decoded.mantissa, .exponent = decoded.exponent };
-        var expn: [8]u8 = undefined;
-        var rebuilt: [25]u8 = undefined;
-        rebuilt[0] = number.flag();
-        const expn_bytes = number.exponentBytes(&expn);
-        @memcpy(rebuilt[1..][0..expn_bytes.len], expn_bytes);
-        @memcpy(rebuilt[1 + expn_bytes.len ..][0..number.mantissa.len], number.mantissa);
-        try expectEqualSlices(u8, payload, rebuilt[0 .. 1 + expn_bytes.len + number.mantissa.len]);
-    }
-    // The sign of a wide exponent is the top bit of its first byte.
-    try expectEqual(@as(i64, 200), ext.ApFloat.decode("\x42\x00\xc8\x01").?.exponent);
-    try expectEqual(@as(i64, -200), ext.ApFloat.decode("\xc2\xff\x38\x01").?.exponent);
-    try expectEqual(@as(i64, 0), ext.ApFloat.decode("\x41\x00\x01").?.exponent);
-    try expect(ext.ApFloat.decode("") == null);
-    try expect(ext.ApFloat.decode("\x42\x00") == null);
 }
 
 test "pack: complex" {
@@ -486,6 +434,53 @@ test "pack: stream errors are errors, not panics" {
     }
 }
 
+test "pack: a stream error leaves the value at fault unwritten" {
+    // The account of the enclosing container is taken before a value is
+    // written, so an error does not put half of a value on the wire.
+    {
+        var sink = Sink{};
+        const writer = sink.init();
+        var stream = pack.writeStream(writer, .{});
+        try stream.beginArray(1);
+        try stream.write(1);
+        const before = writer.end;
+        try expectError(error.ExtraValues, stream.write(2));
+        try expectError(error.ExtraValues, stream.writeString("x"));
+        try expectError(error.ExtraValues, stream.beginArray(0));
+        try expectEqual(before, writer.end);
+        // The stream itself is untouched, so the array can be closed.
+        try stream.endArray();
+        try expectPackedBytes("9101", sink.buf[0..writer.end]);
+    }
+    {
+        // At the depth limit, the header of the container that is refused is
+        // not written either.
+        var sink = Sink{};
+        const writer = sink.init();
+        var stream = pack.writeStream(writer, .{});
+        for (0..256) |_| try stream.beginArray(1);
+        const before = writer.end;
+        try expectError(error.NestingTooDeep, stream.beginArray(1));
+        try expectEqual(before, writer.end);
+    }
+}
+
+/// Compares bytes with their hex form.
+fn expectPackedBytes(expected_hex: []const u8, bytes: []const u8) !void {
+    var hex: [64]u8 = undefined;
+    try expectEqualStrings(expected_hex, try std.fmt.bufPrint(&hex, "{X}", .{bytes}));
+}
+
+test "pack: enum literals and void" {
+    // An enum literal is written by name, like a tag an enum declares.
+    try expectPacked("A3726564", .red);
+    // A field of type `void` holds nothing and is left out of a map.
+    try expectPacked("81A16101", .{ .a = 1, .nothing = @as(void, {}) });
+    // A `void` value anywhere else is nil.
+    try expectPacked("C0", @as(void, {}));
+    try expectPacked("92C0C0", .{ @as(void, {}), @as(void, {}) });
+}
+
 test "pack: nesting depth" {
     // The default stream tracks 256 levels.
     {
@@ -505,11 +500,11 @@ test "pack: nesting depth" {
         for (0..256) |_| try stream.beginArray(1);
         try expectError(error.NestingTooDeep, stream.beginArray(1));
     }
-    // writeStreamMaxDepth lifts the limit.
+    // A stream that tracks more levels is made with `WriteStream`.
     {
         var sink = Sink{};
         const writer = sink.init();
-        var stream = pack.writeStreamMaxDepth(writer, .{}, 1024);
+        var stream = pack.WriteStream(1024).init(writer, .{});
         for (0..300) |_| try stream.beginArray(1);
         try stream.write(@as(u8, 7));
         for (0..300) |_| try stream.endArray();
@@ -569,67 +564,29 @@ test "pack: compact mode" {
     try expectPackedOptions("CB3FF8000000000000", 1.5, both);
 }
 
-test "deflate and inflate" {
-    // A raw deflate stream made by zlib, and the document it holds.
-    const zlib_doc = try hexBytes("9BB434233527275F0B00");
-    defer std.testing.allocator.free(zlib_doc);
-    const plain = try ext.inflate(std.testing.allocator, zlib_doc);
-    defer std.testing.allocator.free(plain);
-    try expectEqualStrings("\x92\xa5hello*", plain);
-
-    // The same document through this implementation's compressor.
-    for ([_]ext.DeflateLevel{ .fastest, .default, .best }) |level| {
-        const compressed = try ext.deflate(std.testing.allocator, plain, level);
-        defer std.testing.allocator.free(compressed);
-        const restored = try ext.inflate(std.testing.allocator, compressed);
-        defer std.testing.allocator.free(restored);
-        try expectEqualStrings(plain, restored);
+test "pack: running out of memory is an error" {
+    // Whichever allocation fails, at either stage of packing, the error is
+    // the same. A failed allocation is not an I/O failure.
+    for (0..6) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        if (pack.packAlloc(failing.allocator(), .{ "hello", 42 }, .{})) |bytes| {
+            // The value is small: past its last allocation nothing fails.
+            std.testing.allocator.free(bytes);
+        } else |err| {
+            try expectEqual(error.OutOfMemory, err);
+        }
     }
-
-    // zlib's stream for the array 0..99, which is long enough to compress.
-    const numbers = try hexBytes(
-        "BBC390C2C0C8C4CCC2CAC6CEC1C9C5CDC3CBC72F2028242C222A262E2129252D232B27" ++
-            "AFA0A8A4ACA2AAA6AEA1A9A5ADA3ABA76F6068646C626A666E6169656D636B67" ++
-            "EFE0E8E4ECE2EAE6EEE1E9E5EDE3EBE71F1018141C121A161E1119151D131B17" ++
-            "9F9098940C00",
-    );
-    defer std.testing.allocator.free(numbers);
-    const expanded = try ext.inflate(std.testing.allocator, numbers);
-    defer std.testing.allocator.free(expanded);
-    try expectEqual(@as(usize, 103), expanded.len);
-    try expectEqualStrings("\xdc\x00\x64", expanded[0..3]);
-    for (expanded[3..], 0..) |byte, i| try expectEqual(@as(u8, @intCast(i)), byte);
-
-    // A stream that is not deflate fails.
-    const garbage = [_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff };
-    if (ext.inflate(std.testing.allocator, &garbage)) |bad| {
-        std.testing.allocator.free(bad);
-        return error.TestUnexpectedResult;
-    } else |err| {
-        try expect(err != error.OutOfMemory);
+    for (0..40) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        if (pack.packDeflatedAlloc(failing.allocator(), .{ "hello", 42 }, .{}, .default)) |bytes| {
+            std.testing.allocator.free(bytes);
+        } else |err| {
+            try expectEqual(error.OutOfMemory, err);
+        }
     }
-    // The empty stream inflates to nothing.
-    const empty_stream = try hexBytes("03 00");
-    defer std.testing.allocator.free(empty_stream);
-    const nothing = try ext.inflate(std.testing.allocator, empty_stream);
-    defer std.testing.allocator.free(nothing);
-    try expectEqual(@as(usize, 0), nothing.len);
 }
 
-/// Decodes a hex string. Spaces are ignored.
-fn hexBytes(hex: []const u8) ![]u8 {
-    var digits: std.ArrayList(u8) = .empty;
-    defer digits.deinit(std.testing.allocator);
-    for (hex) |c| {
-        if (c != ' ') try digits.append(std.testing.allocator, c);
-    }
-    const out = try std.testing.allocator.alloc(u8, digits.items.len / 2);
-    errdefer std.testing.allocator.free(out);
-    _ = try std.fmt.hexToBytes(out, digits.items);
-    return out;
-}
-
-test "packed and deflated messages" {
+test "pack: packed and deflated messages" {
     const unpack = @import("unpack.zig");
     const value = .{ "hello", 42 };
     const plain = try pack.packAlloc(std.testing.allocator, value, .{});
@@ -641,7 +598,7 @@ test "packed and deflated messages" {
     {
         const parsed = try unpack.parseFromSlice(Ext, std.testing.allocator, wrapped, .{});
         defer parsed.deinit();
-        try expectEqual(@as(i8, @backingInt(ext.ExtMarker.packed_msg)), parsed.value.code);
+        try expectEqual(@as(i8, @backingInt(ExtMarker.packed_msg)), parsed.value.code);
         const inner = try unwrap(parsed.value);
         defer inner.deinit();
         const reencoded = try again(inner.value);
@@ -655,7 +612,7 @@ test "packed and deflated messages" {
     {
         const parsed = try unpack.parseFromSlice(Ext, std.testing.allocator, deflated, .{});
         defer parsed.deinit();
-        try expectEqual(@as(i8, @backingInt(ext.ExtMarker.deflated_msg)), parsed.value.code);
+        try expectEqual(@as(i8, @backingInt(ExtMarker.deflated_msg)), parsed.value.code);
         const inner = try unwrap(parsed.value);
         defer inner.deinit();
         const reencoded = try again(inner.value);
@@ -672,7 +629,7 @@ test "packed and deflated messages" {
         try expect(parsed.value.data.len < zeros.len);
         const inner = try unwrap(parsed.value);
         defer inner.deinit();
-        const typed = try unpack.parseFromValue([]const u16, inner.arena.allocator(), inner.value, .{});
+        const typed = try unpack.parseFromValueLeaky([]const u16, inner.arena.allocator(), inner.value, .{});
         try expectEqual(@as(usize, 300), typed.len);
     }
     // Compatible mode has no deflated_msg.
@@ -691,4 +648,34 @@ fn unwrap(wrapped: Ext) !@import("unpack.zig").Value.Parsed {
 
 fn again(v: @import("unpack.zig").Value) ![]u8 {
     return pack.packAlloc(std.testing.allocator, v, .{});
+}
+
+test "pack: a stream can keep its record in a slice" {
+    var sink = Sink{};
+    const writer = sink.init();
+    var record: [2]pack.Container = undefined;
+    var stream = pack.WriteStreamOver([]pack.Container).init(writer, .{});
+    // Without a record, no container fits.
+    try expectError(error.NestingTooDeep, stream.beginArray(1));
+    stream.nesting = &record;
+    try stream.beginArray(1);
+    try stream.beginMap(1);
+    const before = writer.end;
+    try expectError(error.NestingTooDeep, stream.beginArray(1));
+    // The refusal cost nothing: the stream is as it was.
+    try expectEqual(before, writer.end);
+    try stream.mapKey("k");
+    try stream.write(1);
+    try stream.endMap();
+    try stream.endArray();
+    try expectPackedBytes("9181A16B01", sink.buf[0..writer.end]);
+}
+
+test "pack: without the str 8 format" {
+    try expectPackedRepeatOptions("DA0020", 0x78, 32, repeated('x', 32), .{ .str8 = false });
+    try expectPackedRepeatOptions("DA00FF", 0x78, 255, repeated('x', 255), .{ .str8 = false });
+    try expectPackedRepeatOptions("A1", 0x78, 1, repeated('x', 1), .{ .str8 = false });
+    try expectPackedRepeatOptions("DB00010000", 0x78, 65536, repeated('x', 65536), .{ .str8 = false });
+    // By default the str 8 format is there.
+    try expectPackedRepeat("D920", 0x78, 32, repeated('x', 32));
 }

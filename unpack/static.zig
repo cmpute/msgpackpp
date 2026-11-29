@@ -22,11 +22,10 @@ const Complex = std.math.Complex;
 const dynamic = @import("dynamic.zig");
 const Value = dynamic.Value;
 const ValueSource = dynamic.ValueSource;
-const scanner_mod = @import("Scanner.zig");
-const Scanner = scanner_mod.Scanner;
-const Token = scanner_mod.Token;
-const TokenType = scanner_mod.TokenType;
-const AllocWhen = scanner_mod.AllocWhen;
+const Scanner = @import("Scanner.zig");
+const Token = Scanner.Token;
+const TokenType = Scanner.TokenType;
+const AllocWhen = Scanner.AllocWhen;
 
 /// A decoded value together with the arena that holds its allocations.
 pub fn Parsed(comptime T: type) type {
@@ -43,7 +42,7 @@ pub fn Parsed(comptime T: type) type {
 }
 
 pub const DuplicateFieldBehavior = enum {
-    /// Keep the value of the first key.
+    /// Keep the value of the first key. The later one is skipped, not read.
     use_first,
     /// Let the last key win, as a Python dict does.
     use_last,
@@ -64,8 +63,9 @@ pub const ParseOptions = struct {
     /// buffer is reused.
     allocate: AllocWhen = .alloc_if_needed,
 
-    /// Limits and mode of the scanner that reads the bytes.
-    scanner: Scanner.Options = .{},
+    /// Limits and mode of the scanner that reads the bytes. `null` leaves a
+    /// scanner that is passed in with the options it has.
+    scanner: ?Scanner.Options = null,
 };
 
 /// The type of the scanner that a pointer to it refers to.
@@ -76,7 +76,7 @@ pub fn SourceOf(comptime Pointer: type) type {
 /// The errors of decoding from `Source`: a `Scanner`, a `Scanner.Reader`,
 /// or a `ValueSource`.
 pub fn ParseError(comptime Source: type) type {
-    return Source.NextError || Source.AllocError || error{
+    return Source.NextError || Source.AllocError || Source.PeekError || Source.SkipError || error{
         /// The next value is not of a type that `T` takes.
         UnexpectedToken,
         /// An int does not fit `T`.
@@ -103,42 +103,107 @@ pub fn allocWhen(source: anytype, options: ParseOptions) AllocWhen {
     return options.allocate;
 }
 
-/// Decodes one document. Nothing may follow it.
+/// The most that is reserved for a container up front, in bytes of elements.
+const reserve_limit: usize = 16 << 20;
+
+/// The elements to make room for when a container that declares `len` of
+/// them, of `elem_size` bytes each, starts.
+///
+/// The length is only a hint. A length that lies must not make the decoder
+/// allocate for values that never come. Every value takes at least one byte
+/// of input, so the unread input bounds the values that can still arrive.
+/// Nesting shares that input between all the open containers, so the bound
+/// halves per open container: together they reserve at most twice what the
+/// input can hold. No reservation is larger than `reserve_limit` either.
+/// Without a known bound, as while input streams in, the container grows
+/// with its values from a small start.
+pub fn reserveCount(source: anytype, len: usize, elem_size: usize) usize {
+    const start: usize = @min(len, 64);
+    if (comptime SourceOf(@TypeOf(source)) == Scanner) {
+        if (source.inputRemaining()) |remaining| {
+            const open = source.stackHeight() -| 1;
+            const bound = remaining >> @intCast(@min(open, @bitSizeOf(usize) - 1));
+            const by_size = @max(reserve_limit / @max(elem_size, 1), 1);
+            return @max(@min(len, @min(bound, by_size)), start);
+        }
+    }
+    return start;
+}
+
+/// Decodes one document. Nothing may follow it. The result lives in an arena
+/// of its own, which `deinit` frees.
 pub fn parseFromSlice(comptime T: type, allocator: Allocator, s: []const u8, options: ParseOptions) ParseError(Scanner)!Parsed(T) {
     var scanner = Scanner.initCompleteInput(allocator, s);
     defer scanner.deinit();
     return parseFromTokenSource(T, allocator, &scanner, options);
 }
 
-/// Decodes one document from a scanner. Nothing may follow it.
+/// Like `parseFromSlice`, with every allocation from `allocator`. Nothing is
+/// freed when an error is returned, so `allocator` is usually an arena.
+pub fn parseFromSliceLeaky(comptime T: type, allocator: Allocator, s: []const u8, options: ParseOptions) ParseError(Scanner)!T {
+    var scanner = Scanner.initCompleteInput(allocator, s);
+    defer scanner.deinit();
+    return parseFromTokenSourceLeaky(T, allocator, &scanner, options);
+}
+
+/// Decodes one document from a scanner or a `Scanner.Reader`. Nothing may
+/// follow it. The source keeps its options unless `options.scanner` is set.
+/// The result lives in an arena of its own.
+///
+/// A scanner in streaming mode is not enough: the input must be complete, as
+/// it is for `initCompleteInput`. A stream is read through `Scanner.Reader`.
 pub fn parseFromTokenSource(comptime T: type, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!Parsed(T) {
     const arena = try allocator.create(std.heap.ArenaAllocator);
     errdefer allocator.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
 
-    source.setOptions(options.scanner);
-    const value = try innerParse(T, arena.allocator(), source, options);
-    const token = try source.nextAlloc(arena.allocator(), allocWhen(source, options));
-    if (token != .end_of_document) return error.UnexpectedToken;
-
+    const value = try parseFromTokenSourceLeaky(T, arena.allocator(), source, options);
     return .{ .arena = arena, .value = value };
 }
 
-/// Decodes a tree into `T`. Allocations come from `allocator`, which is
-/// usually an arena.
-pub fn parseFromValue(comptime T: type, allocator: Allocator, tree: Value, options: ParseOptions) ParseError(ValueSource)!T {
+/// Like `parseFromTokenSource`, with every allocation from `allocator`.
+/// Nothing is freed when an error is returned, so `allocator` is usually an
+/// arena.
+pub fn parseFromTokenSourceLeaky(comptime T: type, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!T {
+    if (options.scanner) |scanner_options| source.setOptions(scanner_options);
+    const value = try innerParse(T, allocator, source, options);
+    const token = try source.nextAlloc(allocator, allocWhen(source, options));
+    if (token != .end_of_document) return error.UnexpectedToken;
+    return value;
+}
+
+/// Decodes a `Value` tree into `T`. The result lives in an arena of its own.
+/// The scanner options play no part: a tree has no limits.
+pub fn parseFromValue(comptime T: type, allocator: Allocator, tree: Value, options: ParseOptions) ParseError(ValueSource)!Parsed(T) {
+    const arena = try allocator.create(std.heap.ArenaAllocator);
+    errdefer allocator.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(allocator);
+    errdefer arena.deinit();
+
+    const value = try parseFromValueLeaky(T, arena.allocator(), tree, options);
+    return .{ .arena = arena, .value = value };
+}
+
+/// Like `parseFromValue`, with every allocation from `allocator`. Nothing is
+/// freed when an error is returned, so `allocator` is usually an arena.
+pub fn parseFromValueLeaky(comptime T: type, allocator: Allocator, tree: Value, options: ParseOptions) ParseError(ValueSource)!T {
     var source = ValueSource.init(allocator, tree);
     defer source.deinit();
     return innerParse(T, allocator, &source, options);
 }
 
 /// Decodes the next value of `source` into `T`. Types call it from their
-/// `msgUnpack` method.
-pub fn innerParse(comptime T: type, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!T {
-    const when = allocWhen(source, options);
+/// `msgUnpack` method. The source must hold complete input, or be a
+/// `Scanner.Reader` or a `ValueSource`.
+pub fn innerParse(comptime T: type, allocator: Allocator, source: anytype, unresolved: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!T {
+    // The policy that this source needs. A `msgUnpack` method reads the
+    // policy from the options it is given, so it must see this one.
+    var options = unresolved;
+    options.allocate = allocWhen(source, unresolved);
+    const when = options.allocate;
 
-    if (comptime T == Value) return Value.parse(source, allocator, options);
+    if (comptime T == Value) return Value.parse(allocator, source, options);
     if (comptime T == Ext) {
         const token = try take(source, allocator, when);
         const payload = extPayload(token) orelse return error.UnexpectedToken;
@@ -181,28 +246,27 @@ pub fn innerParse(comptime T: type, allocator: Allocator, source: anytype, optio
     if (comptime std.meta.hasFn(T, "msgUnpack")) return T.msgUnpack(allocator, source, options);
 
     switch (@typeInfo(T)) {
-        .bool => return switch (try take(source, allocator, when)) {
+        .bool => return switch (try takeNoCopy(source)) {
             .boolean => |b| b,
             else => error.UnexpectedToken,
         },
-        .int => return parseInt(T, try take(source, allocator, when)),
-        .float => return parseFloat(T, try take(source, allocator, when)),
+        .int, .float => return takeNumber(T, source, allocator),
         .optional => |info| {
             if (try source.peekNextTokenType() == .nil) {
-                _ = try take(source, allocator, when);
+                _ = try takeNoCopy(source);
                 return null;
             }
             return try innerParse(info.child, allocator, source, options);
         },
         .null => {
-            if (try take(source, allocator, when) != .nil) return error.UnexpectedToken;
+            if (try takeNoCopy(source) != .nil) return error.UnexpectedToken;
             return {};
         },
         .void => {
             try source.skipValue();
             return {};
         },
-        .@"enum" => return parseEnum(T, try take(source, allocator, when)),
+        .@"enum" => return parseEnum(T, try takeCompared(source, allocator)),
         .@"union" => return parseUnion(T, allocator, source, options),
         .@"struct" => |info| {
             if (comptime isHashMap(T)) return parseHashMap(T, allocator, source, options);
@@ -241,10 +305,33 @@ fn take(source: anytype, allocator: Allocator, when: AllocWhen) !Token {
     return token;
 }
 
+/// Reads the token of the next value for a value that is used up before the
+/// next token is read. Its payload needs no copy. A scalar never spans a
+/// refill of a `Scanner.Reader`.
+///
+/// Typed decoding needs complete input, like `Scanner.nextAlloc`: a scanner
+/// that is still streaming in gives `error.BufferUnderrun`.
+fn takeNoCopy(source: anytype) !Token {
+    if (comptime @TypeOf(source) == *Scanner) {
+        if (!source.is_end_of_input) return error.BufferUnderrun;
+    }
+    const token = try source.next();
+    if (token == .end_of_document) return error.UnexpectedEndOfInput;
+    return token;
+}
+
+/// Like `takeNoCopy`, for a payload that is only compared, such as a key. A
+/// `Scanner.Reader` delivers a payload that spans a refill in pieces; there
+/// the pieces are joined, which is the only case that copies.
+fn takeCompared(source: anytype, allocator: Allocator) !Token {
+    if (comptime @TypeOf(source) == *Scanner.Reader) return take(source, allocator, .alloc_if_needed);
+    return takeNoCopy(source);
+}
+
 /// Reads the token that closes a container.
 fn expectEnd(source: anytype, allocator: Allocator, options: ParseOptions, comptime want: TokenType) !void {
     const token = try source.nextAlloc(allocator, allocWhen(source, options));
-    if (token != want) return error.UnexpectedToken;
+    if (Scanner.tokenType(token) != want) return error.UnexpectedToken;
 }
 
 /// The payload of an ext token.
@@ -313,33 +400,86 @@ fn stringSlice(comptime T: type, allocator: Allocator, token: Token, options: Pa
 
 // Numbers
 
-fn parseInt(comptime T: type, token: Token) !T {
+fn isNumber(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .float => true,
+        else => false,
+    };
+}
+
+/// Reads the next token as a number of type `T`: an int or an apint for an
+/// int, a float or an ap_float for a float.
+///
+/// The function is inline, so that an array of numbers is read by a loop
+/// without a call per element. A call would pass the token and the result
+/// through the stack, which costs more than reading the token.
+inline fn takeNumber(comptime T: type, source: anytype, allocator: Allocator) !T {
+    const is_int = comptime @typeInfo(T) == .int;
+    const token = try takeNoCopy(source);
+    // Only a reader splits a payload, and among numbers only an extension
+    // carries one.
+    if (token == .partial_ext) return joinNumberExt(T, source, allocator, token.partial_ext);
     return switch (token) {
-        .int => |n| std.math.cast(T, n) orelse error.Overflow,
-        .uint => |n| std.math.cast(T, n) orelse error.Overflow,
-        // An int beyond the 64-bit formats arrives as an apint.
-        .ext, .allocated_ext => |e| blk: {
-            const positive = e.code == @backingInt(ExtMarker.ap_pos_int);
-            const is_apint = positive or e.code == @backingInt(ExtMarker.ap_neg_int);
-            if (!is_apint) break :blk error.UnexpectedToken;
-            break :blk ext.apintToInt(T, !positive, e.data) orelse error.Overflow;
-        },
+        .int => |n| if (is_int) std.math.cast(T, n) orelse error.Overflow else error.UnexpectedToken,
+        .uint => |n| if (is_int) std.math.cast(T, n) orelse error.Overflow else error.UnexpectedToken,
+        .float => |f| if (is_int) error.UnexpectedToken else @floatCast(f),
+        // A number beyond the 64-bit formats arrives as an extension.
+        .ext, .allocated_ext => |e| if (is_int)
+            parseIntExt(T, e.code, e.data.ptr, e.data.len)
+        else
+            parseFloatExt(T, e.code, e.data.ptr, e.data.len),
         else => error.UnexpectedToken,
     };
 }
 
-fn parseFloat(comptime T: type, token: Token) !T {
-    return switch (token) {
-        .float => |f| @floatCast(f),
-        // A float wider than 64 bits arrives as an ap_float.
-        .ext, .allocated_ext => blk: {
-            const data = officialExt(token, ext.ApFloat.ext_code) orelse break :blk error.UnexpectedToken;
-            const decoded = ext.ApFloat.decode(data) orelse break :blk error.UnexpectedToken;
-            const number = ext.ApFloat{ .negative = decoded.negative, .exponent = decoded.exponent, .mantissa = decoded.mantissa };
-            break :blk number.toFloat(T) orelse error.LossyConversion;
-        },
-        else => error.UnexpectedToken,
-    };
+/// Parses the next element of an array of `E`.
+inline fn parseElement(comptime E: type, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!E {
+    if (comptime isNumber(E)) return takeNumber(E, source, allocator);
+    return innerParse(E, allocator, source, options);
+}
+
+/// An int that arrived as an apint extension.
+///
+/// The rare case of reading an int. It is a function of scalars, so that the
+/// token is neither copied into nor inlined in the loop that reads an array
+/// of numbers.
+noinline fn parseIntExt(comptime T: type, code: i8, ptr: [*]const u8, len: usize) !T {
+    const positive = code == @backingInt(ExtMarker.ap_pos_int);
+    const is_apint = positive or code == @backingInt(ExtMarker.ap_neg_int);
+    if (!is_apint) return error.UnexpectedToken;
+    return ext.apintToInt(T, !positive, ptr[0..len]) orelse error.Overflow;
+}
+
+/// A float that arrived as an ap_float extension. See `parseIntExt`.
+noinline fn parseFloatExt(comptime T: type, code: i8, ptr: [*]const u8, len: usize) !T {
+    if (code != ext.ApFloat.ext_code) return error.UnexpectedToken;
+    const decoded = ext.ApFloat.decode(ptr[0..len]) orelse return error.UnexpectedToken;
+    return decoded.toFloat(T) orelse error.LossyConversion;
+}
+
+/// Joins an extension payload that a reader split across refills, then reads
+/// the number it carries. See `parseIntExt`.
+noinline fn joinNumberExt(comptime T: type, source: anytype, allocator: Allocator, first: Ext) !T {
+    var parts: std.ArrayList(u8) = .empty;
+    errdefer parts.deinit(allocator);
+    try parts.appendSlice(allocator, first.data);
+    while (true) {
+        const token = try source.next();
+        const rest: []const u8 = switch (token) {
+            .partial_ext, .ext => |e| blk: {
+                if (e.code != first.code) return error.UnexpectedToken;
+                break :blk e.data;
+            },
+            else => return error.UnexpectedToken,
+        };
+        try parts.appendSlice(allocator, rest);
+        if (token == .ext) break;
+    }
+    const data = try parts.toOwnedSlice(allocator);
+    return if (comptime @typeInfo(T) == .int)
+        parseIntExt(T, first.code, data.ptr, data.len)
+    else
+        parseFloatExt(T, first.code, data.ptr, data.len);
 }
 
 fn parseEnum(comptime T: type, token: Token) !T {
@@ -383,7 +523,7 @@ fn parseUnion(comptime T: type, allocator: Allocator, source: anytype, options: 
     const when = allocWhen(source, options);
     const token = try take(source, allocator, when);
     if (token != .map_begin or token.map_begin != 1) return error.UnexpectedToken;
-    const key_token = try take(source, allocator, when);
+    const key_token = try takeCompared(source, allocator);
     const key: []const u8 = switch (key_token) {
         .string, .allocated_string => |s| s,
         else => return error.UnexpectedToken,
@@ -405,6 +545,11 @@ fn parseUnion(comptime T: type, allocator: Allocator, source: anytype, options: 
 
 fn parseStruct(comptime T: type, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!T {
     const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |name, field_type| {
+        if (comptime @typeInfo(field_type) == .comptime_int or @typeInfo(field_type) == .comptime_float) {
+            @compileError("a comptime field cannot be decoded: '" ++ @typeName(T) ++ "." ++ name ++ "'");
+        }
+    }
     const when = allocWhen(source, options);
     const token = try take(source, allocator, when);
     if (token != .map_begin) return error.UnexpectedToken;
@@ -414,7 +559,9 @@ fn parseStruct(comptime T: type, allocator: Allocator, source: anytype, options:
     var seen: [info.field_types.len]bool = @splat(false);
     var count: usize = 0;
     while (count < len) : (count += 1) {
-        const key_token = try take(source, allocator, when);
+        // A key is only compared with the field names, so it needs no copy
+        // unless a reader split it.
+        const key_token = try takeCompared(source, allocator);
         // A key of another type than str names no field.
         const key: []const u8 = switch (key_token) {
             .string, .allocated_string => |s| s,
@@ -526,11 +673,12 @@ fn parseSlice(comptime T: type, allocator: Allocator, source: anytype, options: 
 
     var items: std.ArrayList(E) = .empty;
     errdefer items.deinit(allocator);
-    // The list grows with the values. A length that lies must not make the
-    // decoder allocate for values that never come.
+    // Room is made for what the input can hold, and the list grows with the
+    // values beyond it.
+    try items.ensureTotalCapacityPrecise(allocator, reserveCount(source, len, @sizeOf(E)));
     var count: usize = 0;
     while (count < len) : (count += 1) {
-        try items.append(allocator, try innerParse(E, allocator, source, options));
+        try items.append(allocator, try parseElement(E, allocator, source, options));
     }
     try expectEnd(source, allocator, options, .array_end);
     if (ptr_info.sentinel()) |sentinel| return items.toOwnedSliceSentinel(allocator, sentinel);
@@ -539,7 +687,7 @@ fn parseSlice(comptime T: type, allocator: Allocator, source: anytype, options: 
 
 fn parseElements(comptime E: type, out: anytype, token: Token, allocator: Allocator, source: anytype, options: ParseOptions) ParseError(SourceOf(@TypeOf(source)))!void {
     if (token != .array_begin or token.array_begin != out.len) return error.UnexpectedToken;
-    for (out) |*item| item.* = try innerParse(E, allocator, source, options);
+    for (out) |*item| item.* = try parseElement(E, allocator, source, options);
     try expectEnd(source, allocator, options, .array_end);
 }
 
@@ -585,7 +733,11 @@ fn parseArrayPointer(comptime T: type, allocator: Allocator, source: anytype, op
         }
     }
 
-    const result = try allocator.create(Child);
+    // A sentinel takes a byte after the elements. It is written with them.
+    const result = if (info.sentinel()) |sentinel|
+        (try allocator.allocSentinel(info.child, info.len, sentinel))[0..info.len :sentinel]
+    else
+        try allocator.create(Child);
     try parseElements(info.child, result[0..info.len], token, allocator, source, options);
     return result;
 }
@@ -632,8 +784,12 @@ fn typedArraySlice(comptime T: type, token: Token, allocator: Allocator) !?T {
 pub fn decodeElements(comptime E: type, header: ext.TypedArrayHeader, allocator: Allocator) error{ OutOfMemory, UnexpectedToken }![]E {
     const elem = comptime ext.elemInfo(E);
     const want = elem orelse return error.UnexpectedToken;
-    const count = std.math.cast(usize, header.elemCount() orelse return error.UnexpectedToken) orelse return error.UnexpectedToken;
-    const out = try allocator.alloc(E, count);
+    const count = header.elemCount() orelse return error.UnexpectedToken;
+    // The lengths agree only for a header that `decode` accepted.
+    const expected = header.byteCount(count) orelse return error.UnexpectedToken;
+    if (expected != header.data.len) return error.UnexpectedToken;
+    const length = std.math.cast(usize, count) orelse return error.UnexpectedToken;
+    const out = try allocator.alloc(E, length);
 
     if (E == bool) {
         if (!header.bools) return error.UnexpectedToken;

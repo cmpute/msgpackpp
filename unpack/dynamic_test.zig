@@ -244,7 +244,7 @@ test "value: a tree serves as a token source" {
     var empty_map = unpack.ValueSource.init(allocator, .{ .map = .empty });
     defer empty_map.deinit();
     try expectEqual(unpack.TokenType.map_begin, try empty_map.peekNextTokenType());
-    try expectEqual(unpack.TokenType.map_begin, std.meta.activeTag(try empty_map.next()));
-    try expectEqual(unpack.TokenType.map_end, std.meta.activeTag(try empty_map.next()));
-    try expectEqual(unpack.TokenType.end_of_document, std.meta.activeTag(try empty_map.next()));
+    try expectEqual(unpack.TokenType.map_begin, unpack.tokenType(try empty_map.next()));
+    try expectEqual(unpack.TokenType.map_end, unpack.tokenType(try empty_map.next()));
+    try expectEqual(unpack.TokenType.end_of_document, unpack.tokenType(try empty_map.next()));
 }

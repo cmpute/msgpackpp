@@ -8,10 +8,10 @@ const Ext = ext.Ext;
 const ExtMarker = common.ExtMarker;
 const Complex = std.math.Complex;
 const static = @import("static.zig");
-const Scanner = @import("Scanner.zig").Scanner;
-const Token = @import("Scanner.zig").Token;
-const TokenType = @import("Scanner.zig").TokenType;
-const AllocWhen = @import("Scanner.zig").AllocWhen;
+const Scanner = @import("Scanner.zig");
+const Token = Scanner.Token;
+const TokenType = Scanner.TokenType;
+const AllocWhen = Scanner.AllocWhen;
 
 /// A value, in the shape the formats describe.
 ///
@@ -224,7 +224,7 @@ pub const Value = union(enum) {
 
     /// Builds the tree of the next value that `source` delivers, without
     /// checking what follows it. Allocations come from `allocator`.
-    pub fn parse(source: anytype, allocator: Allocator, options: static.ParseOptions) static.ParseError(static.SourceOf(@TypeOf(source)))!Value {
+    pub fn parse(allocator: Allocator, source: anytype, options: static.ParseOptions) static.ParseError(static.SourceOf(@TypeOf(source)))!Value {
         // The tree is built without recursion, so that nesting is only limited
         // by the scanner's depth limit.
         var frames: std.ArrayList(Frame) = .empty;
@@ -234,13 +234,18 @@ pub const Value = union(enum) {
             const token = try source.nextAlloc(allocator, static.allocWhen(source, options));
             switch (token) {
                 .array_begin => |len| {
+                    // Room is made for what the input can hold, and no more.
+                    // A length that lies does not make the parser allocate
+                    // for values that never come.
                     var items: Array = .empty;
-                    // The length is only a hint. A length that lies must not
-                    // make the parser allocate for values that never come.
-                    try items.ensureTotalCapacity(allocator, @min(len, 64));
+                    try items.ensureTotalCapacityPrecise(allocator, static.reserveCount(source, len, @sizeOf(Value)));
                     try frames.append(allocator, .{ .array = items });
                 },
-                .map_begin => try frames.append(allocator, .{ .map = .{ .entries = .empty } }),
+                .map_begin => |len| {
+                    var entries: Value.Map = .empty;
+                    try entries.ensureTotalCapacityContext(allocator, static.reserveCount(source, len, 2 * @sizeOf(Value)), .{});
+                    try frames.append(allocator, .{ .map = .{ .entries = entries } });
+                },
                 .array_end, .map_end => {
                     const frame = frames.pop() orelse return error.UnexpectedEndOfInput;
                     const closed: Value = switch (frame) {

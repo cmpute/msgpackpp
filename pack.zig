@@ -20,6 +20,8 @@ const ApFloat = ext.ApFloat;
 const ApDecimal = ext.ApDecimal;
 const Complex = std.math.Complex;
 
+/// The errors of packing. `WriteFailed` is the only one that a writer
+/// reports; the writer holds the cause.
 pub const Error = Writer.Error || error{
     /// A value needs more bytes than its format can address.
     ValueTooLong,
@@ -50,7 +52,10 @@ pub const BytesFormat = enum {
     array,
 };
 
+/// Options of `pack`, of `packAlloc`, and of a `WriteStream`.
 pub const PackOptions = struct {
+    /// How byte slices are encoded. With `.auto` a slice is checked for
+    /// UTF-8 first, which costs about half a nanosecond per byte.
     bytes: BytesFormat = .auto,
 
     /// Emit apint or ap_float when that takes fewer bytes than the int or
@@ -59,22 +64,30 @@ pub const PackOptions = struct {
     compact: bool = false,
 
     /// Restrict the output to what vanilla MessagePack understands:
-    /// - Nothing uses bytes `0xd4` to `0xd8`.
+    /// - `0xd4`, `0xd5`, and `0xd8` are never written. `0xd6` and `0xd7`
+    ///   appear only as the fixext 4 and fixext 8 of MessagePack.
     /// - Timestamps use the MessagePack layout.
     /// - Ints beyond 64 bits, complex numbers, ap_float, ap_decimal, and
     ///   typed arrays are errors.
     /// - A float wider than 64 bits is written as float64 when that is exact.
+    /// - An extension with a negative type code is an error unless it is a
+    ///   timestamp. Any other extension is written as ext 8 or larger.
     compatible_mode: bool = false,
 
     /// Whether struct fields that hold `null` optionals are written.
     emit_null_optional_fields: bool = true,
+
+    /// Use the str 8 format for strings of 32 to 255 bytes. The first
+    /// MessagePack specification has no str 8; there such a string is str
+    /// 16.
+    str8: bool = true,
 };
 
 /// Number of container levels a stream from `writeStream` can track.
 pub const default_max_depth: usize = 256;
 
 /// Bytes an extension header takes for a payload of `len` bytes.
-pub fn extOverhead(len: usize) usize {
+fn extOverhead(len: usize) usize {
     if (len < 16) return 2;
     if (len < 0x100) return 3;
     if (len < 0x10000) return 4;
@@ -89,10 +102,16 @@ pub fn pack(v: anytype, options: PackOptions, writer: *Writer) Error!void {
 }
 
 /// Encodes `v` into a newly allocated buffer.
+///
+/// Fails with `error.OutOfMemory` when the buffer cannot grow.
 pub fn packAlloc(allocator: Allocator, v: anytype, options: PackOptions) (Error || Allocator.Error)![]u8 {
     var allocating = Writer.Allocating.init(allocator);
     errdefer allocating.deinit();
-    try pack(v, options, &allocating.writer);
+    pack(v, options, &allocating.writer) catch |err| switch (err) {
+        // An allocating writer fails only when it cannot grow.
+        error.WriteFailed => return error.OutOfMemory,
+        else => |other| return other,
+    };
     return allocating.toOwnedSlice();
 }
 
@@ -109,13 +128,9 @@ pub fn packDeflatedAlloc(allocator: Allocator, v: anytype, options: PackOptions,
 }
 
 /// Creates a stream that tracks up to `default_max_depth` nested containers.
+/// `WriteStream(n).init` creates one that tracks `n`.
 pub fn writeStream(writer: *Writer, options: PackOptions) WriteStream(default_max_depth) {
-    return writeStreamMaxDepth(writer, options, default_max_depth);
-}
-
-/// Creates a stream that tracks up to `max_depth` nested containers.
-pub fn writeStreamMaxDepth(writer: *Writer, options: PackOptions, comptime max_depth: usize) WriteStream(max_depth) {
-    return WriteStream(max_depth).init(writer, options);
+    return WriteStream(default_max_depth).init(writer, options);
 }
 
 /// Writes MessagePack++ values to a `std.Io.Writer`.
@@ -124,31 +139,56 @@ pub fn writeStreamMaxDepth(writer: *Writer, options: PackOptions, comptime max_d
 /// ```
 ///  <value> = nil | bool | number | string | binary
 ///          | beginArray ( <value> )* endArray
-///          | beginMap ( <value> <value> )* endMap
+///          | beginMap ( mapKey <value> )* endMap
 ///          | beginExt ( writeRaw )* endExt
 ///          | write
 /// ```
 /// A mistake is reported as an error, never as a panic, because this code also
-/// runs inside the Python extension.
+/// runs inside the Python extension. The error comes before anything of the
+/// value at fault is written.
+///
+/// A stream keeps its open containers on the stack: `WriteStream(n)` is
+/// `16 * n` bytes large, and `write` of a value that is nested `d` deep uses
+/// `d` stack frames. `writeStream` tracks 256 levels, as the deserializer
+/// allows by default.
 pub fn WriteStream(comptime max_depth: usize) type {
+    comptime {
+        if (max_depth == 0) @compileError("a WriteStream has to be able to track a container");
+    }
+    return WriteStreamOver([max_depth]Container);
+}
+
+/// What is left to write in an open container: elements for arrays, keys
+/// and values for maps, and bytes for extensions.
+pub const Container = struct {
+    remaining: u64,
+    kind: Kind,
+};
+
+/// The kind of an open container.
+pub const Kind = enum { array, map, ext };
+
+/// A stream like `WriteStream(n)` keeps its open containers in an array of
+/// `n`. A stream whose record is a slice, `WriteStreamOver([]Container)`,
+/// takes the depth from the caller, who sets `nesting` before the first
+/// container and may hand it a longer slice as the nesting grows. The
+/// Python wrapper does that, so that a Python structure is never too deep
+/// for the stream itself.
+pub fn WriteStreamOver(comptime Stack: type) type {
+    comptime {
+        if (@typeInfo(Stack) != .array and @typeInfo(Stack) != .pointer) @compileError("the record of a WriteStream is an array or a slice of Container");
+    }
     return struct {
         const Self = @This();
 
-        const Kind = enum { array, map, ext };
-
-        const Container = struct {
-            /// What is left to write: elements for arrays, keys and values for
-            /// maps, and bytes for extensions.
-            remaining: u64,
-            kind: Kind,
-        };
-
         options: PackOptions,
         stream: *Writer,
-        /// Open containers, innermost last.
-        nesting: [max_depth]Container = undefined,
+        /// Open containers, innermost last. A stream that tracks a slice
+        /// tracks nothing until the slice is set.
+        nesting: Stack = if (@typeInfo(Stack) == .array) undefined else &.{},
         depth: usize = 0,
 
+        /// Creates a stream that writes to `stream`.
         pub fn init(stream: *Writer, options: PackOptions) Self {
             return .{ .options = options, .stream = stream };
         }
@@ -157,33 +197,44 @@ pub fn WriteStream(comptime max_depth: usize) type {
             return if (self.depth == 0) null else &self.nesting[self.depth - 1];
         }
 
-        /// Records that one value of the enclosing container is written.
-        fn valueDone(self: *Self) Error!void {
+        /// Accounts for a value of the enclosing container, before anything
+        /// of the value is written.
+        fn valueStart(self: *Self) Error!void {
             const container = self.top() orelse return;
             if (container.remaining == 0) return error.ExtraValues;
             container.remaining -= 1;
         }
 
-        /// Records that payload bytes of the enclosing extension are written.
+        /// Accounts for payload bytes of the enclosing extension.
         fn rawDone(self: *Self, len: usize) Error!void {
             const container = self.top() orelse return;
             if (len > container.remaining) return error.ExtraValues;
             container.remaining -= len;
         }
 
+        /// Opens a container, before its header is written. Nothing changes
+        /// when the record is full.
         fn push(self: *Self, container: Container) Error!void {
-            if (self.depth == max_depth) return error.NestingTooDeep;
             self.nesting[self.depth] = container;
             self.depth += 1;
         }
 
+        /// Closes the innermost container, which has to be of `kind` and
+        /// complete.
         fn pop(self: *Self, kind: Kind) Error!void {
             if (self.depth == 0) return error.UnbalancedContainer;
             const container = &self.nesting[self.depth - 1];
             if (container.kind != kind) return error.UnbalancedContainer;
             if (container.remaining != 0) return error.MissingValues;
             self.depth -= 1;
-            try self.valueDone();
+        }
+
+        /// Accounts for a container of the enclosing one and opens it.
+        fn open(self: *Self, container: Container) Error!void {
+            // The count is not taken unless the container can be opened.
+            if (self.depth == self.nesting.len) return error.NestingTooDeep;
+            try self.valueStart();
+            self.push(container) catch unreachable;
         }
 
         fn writeLength(self: *Self, fix_base: u8, marker16: Marker, marker32: Marker, length: u64) Error!void {
@@ -200,80 +251,101 @@ pub fn WriteStream(comptime max_depth: usize) type {
 
         // Containers
 
+        /// Begins an array of `length` elements. Write them, then call
+        /// `endArray`.
         pub fn beginArray(self: *Self, length: usize) Error!void {
             if (length > std.math.maxInt(u32)) return error.ValueTooLong;
+            try self.open(.{ .remaining = length, .kind = .array });
             try self.writeLength(@backingInt(Marker.fixArray), .array16, .array32, length);
-            try self.push(.{ .remaining = length, .kind = .array });
         }
 
+        /// Ends the innermost array, which must hold all its elements.
         pub fn endArray(self: *Self) Error!void {
             try self.pop(.array);
         }
 
-        /// Begins a map of `length` key-value pairs. Write each key, then its
-        /// value.
+        /// Begins a map of `length` key-value pairs. Write each key with
+        /// `mapKey`, then the value of that key, and call `endMap` at the end.
         pub fn beginMap(self: *Self, length: usize) Error!void {
             if (length > std.math.maxInt(u32)) return error.ValueTooLong;
+            try self.open(.{ .remaining = 2 * @as(u64, length), .kind = .map });
             try self.writeLength(@backingInt(Marker.fixMap), .map16, .map32, length);
-            try self.push(.{ .remaining = 2 * @as(u64, length), .kind = .map });
         }
 
+        /// Ends the innermost map, which must hold all its keys and values.
         pub fn endMap(self: *Self) Error!void {
             try self.pop(.map);
         }
 
-        /// Writes one map key. Follow it with the associated value.
-        pub fn objectField(self: *Self, key: []const u8) Error!void {
+        /// Writes a key of the map. Follow it with the value of the key.
+        pub fn mapKey(self: *Self, key: []const u8) Error!void {
             try self.writeString(key);
         }
 
-        /// Begins an extension payload of `length` bytes. Write the bytes with
-        /// `writeRaw`, then call `endExt`.
+        /// Begins an extension of `length` payload bytes with type `code`.
+        /// Write the bytes with `writeRaw`, then call `endExt`.
         pub fn beginExt(self: *Self, length: u64, code: i8) Error!void {
+            const timestamp = @backingInt(ExtMarker.timestamp);
+            var header: [10]u8 = undefined;
+            var len: usize = 0;
             if (self.options.compatible_mode) {
-                if (code < 0 and code != @backingInt(ExtMarker.timestamp)) return error.NotMsgpackCompatible;
-                if (code == @backingInt(ExtMarker.timestamp)) {
-                    // MessagePack has its own layout for timestamps.
-                    switch (length) {
-                        4 => try self.stream.writeAll(&.{ 0xd6, 0xff }),
-                        8 => try self.stream.writeAll(&.{ 0xd7, 0xff }),
-                        12 => try self.stream.writeAll(&.{ 0xc7, 0x0c, 0xff }),
-                        else => return error.NotMsgpackCompatible,
-                    }
-                    try self.push(.{ .remaining = length, .kind = .ext });
-                    return;
-                }
+                if (code < 0 and code != timestamp) return error.NotMsgpackCompatible;
+                // MessagePack has its own layout for timestamps.
+                if (code == timestamp) switch (length) {
+                    4 => {
+                        header[0..2].* = .{ 0xd6, 0xff };
+                        len = 2;
+                    },
+                    8 => {
+                        header[0..2].* = .{ 0xd7, 0xff };
+                        len = 2;
+                    },
+                    12 => {
+                        header[0..3].* = .{ 0xc7, 0x0c, 0xff };
+                        len = 3;
+                    },
+                    else => return error.NotMsgpackCompatible,
+                };
             } else if (length < 16 and code >= -8 and code < 8) {
+                // fixext, which MessagePack++ gives a variable length.
                 const nibbles: u8 = (@as(u8, @intCast(length)) << 4) | (@as(u8, @bitCast(code)) & 0x0f);
-                try self.stream.writeAll(&.{ @backingInt(Marker.fixExt), nibbles });
-                try self.push(.{ .remaining = length, .kind = .ext });
-                return;
+                header[0..2].* = .{ @backingInt(Marker.fixExt), nibbles };
+                len = 2;
             }
-
-            if (length < 0x100) {
-                try self.stream.writeAll(&.{ @backingInt(Marker.ext8), @intCast(length), @bitCast(code) });
-            } else if (length < 0x10000) {
-                try self.stream.writeByte(@backingInt(Marker.ext16));
-                try self.stream.writeInt(u16, @intCast(length), big_endian);
-                try self.stream.writeByte(@bitCast(code));
-            } else if (length <= std.math.maxInt(u32)) {
-                try self.stream.writeByte(@backingInt(Marker.ext32));
-                try self.stream.writeInt(u32, @intCast(length), big_endian);
-                try self.stream.writeByte(@bitCast(code));
-            } else {
-                if (self.options.compatible_mode) return error.NotMsgpackCompatible;
-                try self.stream.writeByte(@backingInt(Marker.ext64));
-                try self.stream.writeInt(u64, length, big_endian);
-                try self.stream.writeByte(@bitCast(code));
+            if (len == 0) {
+                const type_byte: u8 = @bitCast(code);
+                if (length < 0x100) {
+                    header[0..3].* = .{ @backingInt(Marker.ext8), @intCast(length), type_byte };
+                    len = 3;
+                } else if (length < 0x10000) {
+                    header[0] = @backingInt(Marker.ext16);
+                    std.mem.writeInt(u16, header[1..3], @intCast(length), big_endian);
+                    header[3] = type_byte;
+                    len = 4;
+                } else if (length <= std.math.maxInt(u32)) {
+                    header[0] = @backingInt(Marker.ext32);
+                    std.mem.writeInt(u32, header[1..5], @intCast(length), big_endian);
+                    header[5] = type_byte;
+                    len = 6;
+                } else {
+                    if (self.options.compatible_mode) return error.NotMsgpackCompatible;
+                    header[0] = @backingInt(Marker.ext64);
+                    std.mem.writeInt(u64, header[1..9], length, big_endian);
+                    header[9] = type_byte;
+                    len = 10;
+                }
             }
-            try self.push(.{ .remaining = length, .kind = .ext });
+            try self.open(.{ .remaining = length, .kind = .ext });
+            try self.stream.writeAll(header[0..len]);
         }
 
+        /// Ends the innermost extension, which must hold all its bytes.
         pub fn endExt(self: *Self) Error!void {
             try self.pop(.ext);
         }
 
-        /// Writes extension payload bytes, or raw bytes outside an extension.
+        /// Writes payload bytes of the extension that is open. Outside an
+        /// extension it writes bytes that are not counted as a value.
         pub fn writeRaw(self: *Self, bytes: []const u8) Error!void {
             if (self.top()) |container| {
                 if (container.kind == .ext) try self.rawDone(bytes.len);
@@ -288,6 +360,7 @@ pub fn WriteStream(comptime max_depth: usize) type {
             try self.stream.writeByte(byte);
         }
 
+        /// Writes an extension of `code` with `data` as its payload.
         pub fn writeExt(self: *Self, code: i8, data: []const u8) Error!void {
             try self.beginExt(data.len, code);
             try self.writeRaw(data);
@@ -296,27 +369,30 @@ pub fn WriteStream(comptime max_depth: usize) type {
 
         // Strings and binary
 
+        /// Writes a str of `string`. The bytes are not validated as UTF-8.
         pub fn writeString(self: *Self, string: []const u8) Error!void {
             const length = string.len;
+            if (length > std.math.maxInt(u32)) return error.ValueTooLong;
+            try self.valueStart();
             if (length < 32) {
                 try self.stream.writeByte(@backingInt(Marker.fixStr) | @as(u8, @intCast(length)));
-            } else if (length < 0x100) {
+            } else if (length < 0x100 and self.options.str8) {
                 try self.stream.writeAll(&.{ @backingInt(Marker.str8), @intCast(length) });
             } else if (length < 0x10000) {
                 try self.stream.writeByte(@backingInt(Marker.str16));
                 try self.stream.writeInt(u16, @intCast(length), big_endian);
-            } else if (length <= std.math.maxInt(u32)) {
+            } else {
                 try self.stream.writeByte(@backingInt(Marker.str32));
                 try self.stream.writeInt(u32, @intCast(length), big_endian);
-            } else {
-                return error.ValueTooLong;
             }
             try self.stream.writeAll(string);
-            try self.valueDone();
         }
 
+        /// Writes a bin of `bytes`.
         pub fn writeBinary(self: *Self, bytes: []const u8) Error!void {
             const length = bytes.len;
+            if (self.options.compatible_mode and length > std.math.maxInt(u32)) return error.NotMsgpackCompatible;
+            try self.valueStart();
             if (length < 0x100) {
                 try self.stream.writeAll(&.{ @backingInt(Marker.bin8), @intCast(length) });
             } else if (length < 0x10000) {
@@ -326,12 +402,10 @@ pub fn WriteStream(comptime max_depth: usize) type {
                 try self.stream.writeByte(@backingInt(Marker.bin32));
                 try self.stream.writeInt(u32, @intCast(length), big_endian);
             } else {
-                if (self.options.compatible_mode) return error.NotMsgpackCompatible;
                 try self.stream.writeByte(@backingInt(Marker.bin64));
                 try self.stream.writeInt(u64, length, big_endian);
             }
             try self.stream.writeAll(bytes);
-            try self.valueDone();
         }
 
         fn writeBytes(self: *Self, bytes: []const u8) Error!void {
@@ -376,17 +450,23 @@ pub fn WriteStream(comptime max_depth: usize) type {
                 .float => return self.writeFloat(T, value),
                 .comptime_float => return self.writeFloat(f64, value),
                 .bool => {
+                    try self.valueStart();
                     try self.stream.writeByte(if (value) @backingInt(Marker.true) else @backingInt(Marker.false));
-                    try self.valueDone();
                 },
                 .null => {
+                    try self.valueStart();
                     try self.stream.writeByte(@backingInt(Marker.null));
-                    try self.valueDone();
                 },
                 .optional => {
                     if (value) |payload| return self.write(payload);
+                    try self.valueStart();
                     try self.stream.writeByte(@backingInt(Marker.null));
-                    try self.valueDone();
+                },
+                // A value of type `void` holds nothing. A field of that type
+                // is left out of a map; anywhere else it is nil.
+                .void => {
+                    try self.valueStart();
+                    try self.stream.writeByte(@backingInt(Marker.null));
                 },
                 .pointer => |ptr_info| switch (ptr_info.size) {
                     .slice => {
@@ -419,6 +499,8 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     const array: [info.len]info.child = value;
                     return self.write(@as([]const info.child, &array));
                 },
+                // An enum literal is written by name, like a tag that an enum declares.
+                .enum_literal => return self.writeString(@tagName(value)),
                 .@"enum" => {
                     const info = @typeInfo(T).@"enum";
                     if (info.mode == .exhaustive) return self.writeString(@tagName(value));
@@ -435,10 +517,10 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     switch (value) {
                         inline else => |payload, tag| {
                             try self.beginMap(1);
-                            try self.objectField(@tagName(tag));
+                            try self.mapKey(@tagName(tag));
                             if (@TypeOf(payload) == void) {
+                                try self.valueStart();
                                 try self.stream.writeByte(@backingInt(Marker.null));
-                                try self.valueDone();
                             } else {
                                 try self.write(payload);
                             }
@@ -459,6 +541,8 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     }
                     var count: usize = 0;
                     inline for (info.field_names, info.field_types) |name, field_type| {
+                        // A field of type `void` holds nothing and is left out.
+                        if (comptime field_type == void) continue;
                         if (comptime isOptional(field_type)) {
                             if (emit_nulls or @field(value, name) != null) count += 1;
                         } else {
@@ -467,16 +551,17 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     }
                     try self.beginMap(count);
                     inline for (info.field_names, info.field_types) |name, field_type| {
+                        if (comptime field_type == void) continue;
                         if (comptime isOptional(field_type)) {
                             if (!emit_nulls and @field(value, name) == null) {
                                 // An option drops the field; the loop is
                                 // unrolled, so this is not a `continue`.
                             } else {
-                                try self.objectField(name);
+                                try self.mapKey(name);
                                 try self.write(@field(value, name));
                             }
                         } else {
-                            try self.objectField(name);
+                            try self.mapKey(name);
                             try self.write(@field(value, name));
                         }
                     }
@@ -502,23 +587,10 @@ pub fn WriteStream(comptime max_depth: usize) type {
             try self.beginMap(map.count());
             var iterator = map.iterator();
             while (iterator.next()) |entry| {
-                if (comptime @hasField(@TypeOf(entry), "key")) {
-                    try self.write(entry.key);
-                    try self.write(entry.value);
-                } else {
-                    try self.write(entry.key_ptr.*);
-                    try self.write(entry.value_ptr.*);
-                }
+                try self.write(entry.key_ptr.*);
+                try self.write(entry.value_ptr.*);
             }
             return self.endMap();
-        }
-
-        /// Whether `T` is a `std.math.Complex(F)`.
-        fn isComplex(comptime T: type) bool {
-            if (@typeInfo(T) != .@"struct") return false;
-            const fields = @typeInfo(T).@"struct".field_types;
-            if (fields.len != 2) return false;
-            return T == Complex(fields[0]);
         }
 
         fn writeInt(self: *Self, comptime T: type, value: T) Error!void {
@@ -543,6 +615,7 @@ pub fn WriteStream(comptime max_depth: usize) type {
                 const ap_size = extOverhead(magnitude_bytes) + magnitude_bytes;
                 if (ap_size < family_size) return self.writeApInt(negative, magnitude_bytes, magnitude);
             }
+            try self.valueStart();
 
             if (!negative) {
                 if (magnitude < 0x80) {
@@ -579,7 +652,6 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     try self.stream.writeInt(u64, @truncate(complement), big_endian);
                 }
             }
-            try self.valueDone();
         }
 
         /// Writes an int beyond the 64-bit formats as an apint extension.
@@ -604,6 +676,7 @@ pub fn WriteStream(comptime max_depth: usize) type {
                         if (2 + ap.payloadSize() < float_size) return self.writeApNumber(ApFloat, ap);
                     }
                 }
+                try self.valueStart();
                 if (comptime bits == 32) {
                     try self.stream.writeByte(@backingInt(Marker.float32));
                     try self.stream.writeInt(u32, @bitCast(value), big_endian);
@@ -611,7 +684,6 @@ pub fn WriteStream(comptime max_depth: usize) type {
                     try self.stream.writeByte(@backingInt(Marker.float64));
                     try self.stream.writeInt(u64, @bitCast(value), big_endian);
                 }
-                try self.valueDone();
                 return;
             }
 
@@ -630,6 +702,7 @@ pub fn WriteStream(comptime max_depth: usize) type {
 
         fn writeComplex(self: *Self, comptime T: type, value: T) Error!void {
             if (self.options.compatible_mode) return error.NotMsgpackCompatible;
+            try self.valueStart();
             const F = @typeInfo(T).@"struct".field_types[0];
             switch (@typeInfo(F).float.bits) {
                 // complex64 holds two f32, which a narrower float widens exactly.
@@ -645,7 +718,6 @@ pub fn WriteStream(comptime max_depth: usize) type {
                 },
                 else => @compileError("complex128 is the widest complex format: '" ++ @typeName(T) ++ "'"),
             }
-            try self.valueDone();
         }
 
         fn writeTimestamp(self: *Self, timestamp: Timestamp) Error!void {
@@ -743,18 +815,20 @@ pub fn WriteStream(comptime max_depth: usize) type {
                 }
                 if (bit > 0) try self.rawByte(packed_bits);
             } else {
-                // Elements already in the wanted byte order are written in
-                // one go.
-                const swap = array.endian != native_endian;
-                if (comptime isComplex(E)) {
-                    for (array.data) |item| {
-                        try self.writeScalar(item.re, swap);
-                        try self.writeScalar(item.im, swap);
-                    }
-                } else if (!swap) {
+                // Elements of one byte have no byte order. Any others are
+                // written in one go when they already have the wanted order,
+                // and byte-swapped a block at a time otherwise.
+                const swap = array.endian != native_endian and comptime elem.size() > 1;
+                if (!swap) {
                     try self.writeRaw(std.mem.sliceAsBytes(array.data));
                 } else {
-                    for (array.data) |item| try self.writeScalar(item, swap);
+                    var block: SwapBlock(E) = .{};
+                    var i: usize = 0;
+                    while (i < array.data.len) {
+                        const n = @min(array.data.len - i, block.capacity());
+                        try self.writeRaw(block.fill(array.data[i..], n));
+                        i += n;
+                    }
                 }
             }
             try self.endExt();
@@ -765,15 +839,54 @@ pub fn WriteStream(comptime max_depth: usize) type {
             try self.rawDone(@sizeOf(T));
             try self.stream.writeInt(T, dim, big_endian);
         }
+    };
+}
 
-        fn writeScalar(self: *Self, scalar: anytype, swap: bool) Error!void {
-            if (!swap) {
-                try self.writeRaw(std.mem.asBytes(&scalar));
-                return;
-            }
-            var bytes = std.mem.toBytes(scalar);
-            std.mem.reverse(u8, &bytes);
-            try self.writeRaw(&bytes);
+/// Whether `T` is a `std.math.Complex(F)`.
+fn isComplex(comptime T: type) bool {
+    if (@typeInfo(T) != .@"struct") return false;
+    const fields = @typeInfo(T).@"struct".field_types;
+    if (fields.len != 2) return false;
+    return T == Complex(fields[0]);
+}
+
+/// A block of elements in the byte order of the wire, for writing an array
+/// whose elements need a byte swap. Swapping a block and writing it in one
+/// go is much faster than a writer call per element.
+fn SwapBlock(comptime E: type) type {
+    return struct {
+        const Self = @This();
+
+        bytes: [4096]u8 align(@alignOf(E)) = undefined,
+
+        /// How many elements fit in the block.
+        fn capacity(self: *const Self) usize {
+            return self.bytes.len / @sizeOf(E);
         }
+
+        /// Copies the first `n` elements of `data` into the block in the
+        /// other byte order, and returns their bytes.
+        fn fill(self: *Self, data: []const E, n: usize) []const u8 {
+            const out: []E = @alignCast(std.mem.bytesAsSlice(E, self.bytes[0 .. n * @sizeOf(E)]));
+            @memcpy(out, data[0..n]);
+            if (comptime isComplex(E)) {
+                // The real and the imaginary part swap separately.
+                for (out) |*item| {
+                    item.re = byteSwap(item.re);
+                    item.im = byteSwap(item.im);
+                }
+            } else {
+                for (out) |*item| item.* = byteSwap(item.*);
+            }
+            return self.bytes[0 .. n * @sizeOf(E)];
+        }
+    };
+}
+
+fn byteSwap(scalar: anytype) @TypeOf(scalar) {
+    const T = @TypeOf(scalar);
+    return switch (@typeInfo(T)) {
+        .float => @bitCast(@byteSwap(@as(@Int(.unsigned, @bitSizeOf(T)), @bitCast(scalar)))),
+        else => @byteSwap(scalar),
     };
 }
