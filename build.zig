@@ -45,12 +45,26 @@ pub fn build(b: *std.Build) !void {
     // directly, which is faster, and serves that CPython alone.
     const Api = enum { limited, full };
     const api = b.option(Api, "python-api", "limited: one file for every CPython from 3.10 on. full: the whole API of the interpreter whose headers are given, which is faster and serves that CPython alone") orelse .limited;
+    // The extension travels to machines that did not build it, so it must
+    // not carry the instruction set of the machine that did: with a native
+    // target Zig reads the CPU of the host, and a file that a machine with,
+    // say, AVX-512 built dies on a machine without it with SIGILL, which is
+    // what the CI ran into. A native x86-64 build is held to x86_64_v2, the
+    // level of every chip since Haswell (2013) and of every AMD Zen, unless
+    // `-Dcpu=` names one; a cross build keeps the baseline, and so does the
+    // host CPU of the other architectures.
+    const cpu_pinned = b.user_input_options.get("cpu") != null;
+    var query = target.query;
+    if (!cpu_pinned and query.cpu_arch == null and target.result.cpu.arch == .x86_64) {
+        query.cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v2 };
+    }
+    const extension_target = b.resolveTargetQuery(query);
     const cpython = b.addTranslateC(.{
         .root_source_file = b.path(switch (api) {
             .limited => "python/python.h",
             .full => "python/python_full.h",
         }),
-        .target = target,
+        .target = extension_target,
         .optimize = .ReleaseFast,
     });
     if (api == .full) {
@@ -58,13 +72,20 @@ pub fn build(b: *std.Build) !void {
         cpython.addIncludePath(.{ .cwd_relative = "python/shim" });
     }
     cpython.addIncludePath(.{ .cwd_relative = python_include });
+    // Its own copy of the library, so that the extension and the artifacts
+    // of the root target analyze it for their own CPUs.
+    const extension_msgpackpp = b.createModule(.{
+        .root_source_file = b.path("lib.zig"),
+        .target = extension_target,
+        .optimize = optimize,
+    });
     const extension = b.createModule(.{
         .root_source_file = b.path("python/lib.zig"),
-        .target = target,
+        .target = extension_target,
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{
-            .{ .name = "msgpackpp", .module = msgpackpp },
+            .{ .name = "msgpackpp", .module = extension_msgpackpp },
             .{ .name = "cpython", .module = cpython.addModule("cpython") },
         },
     });

@@ -20,6 +20,8 @@ pip install ./python
 
 `pip` runs the same `zig build` through `setup.py`, with the `ziglang` package pinned to 0.17.1 in `pyproject.toml`. The package itself declares `minimum_zig_version = "0.17.0"` and builds with either.
 
+A wheel is built on one machine and runs on another, so an x86-64 build is held to the instruction set of `x86_64_v2` — Haswell (2013) and every AMD Zen — instead of the CPU of the machine that built it: a file that carries its builder's AVX-512 dies on a machine without it with SIGILL, which is how the CI caught this. `-Dcpu=` names another level, and `MSGPACKPP_CPU` does the same through `setup.py`, for a file that serves newer machines alone.
+
 There is a second, faster build from the same source, with the whole API of one CPython. It reads the objects directly where the limited API makes a call, and it serves that CPython alone:
 
 ```sh

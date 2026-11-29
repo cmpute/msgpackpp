@@ -364,6 +364,14 @@ symbols of the stable ABI that the module imports); the full flavor
 links `pythonXY.lib` from the interpreter's `libs/` directory as
 before.
 
+### The CPU baseline of the extension
+
+Decided 2026-11-29, after the CI kept dying with SIGILL on a rotating cast of jobs.
+
+`zig build` for a native target reads the CPU features of the machine that builds, and the wheel and test jobs of the CI run on different hosts. The x86-64 runners of GitHub are a mixed pool of Intel (AVX-512) and AMD EPYC Zen (no AVX-512) machines: a wheel that an Intel host built carries AVX-512, and a test job on an AMD host executes one at the first heavy `packb` — the module-level one of `test_memory.py:35`, which runs at collection time on every version — and dies with exit 132. Which Pythons fail in a run is which hosts they drew: ubuntu 3.11/3.13 one run, ubuntu 3.12/3.13 and Windows 3.10 the next. The macOS and arm runners never fail, because their pools have one CPU each. For one wheel on one CPU the behavior is deterministic: the wheel of run 46268209954 holds 1847 AVX-512 instructions and aborts 5 of 5 runs on a Ryzen 7535U, while a build held to `x86_64_v2` passes with none in the file.
+
+`build.zig` holds a native x86-64 build of the extension to `x86_64_v2` — Haswell (2013) and every AMD Zen — unless `-Dcpu=` names a CPU, and `setup.py` passes `MSGPACKPP_CPU` through for the same. A cross build keeps the baseline, and the other architectures keep the CPU of the host. This matters beyond the CI: published wheels must not carry the instruction set of whatever machine built them, and before the pin every run built a file with a different one.
+
 ### Known issue: a small `None` deficit on 3.10 and 3.11
 
 Found 2026-11-29, chasing the memory tests under Python 3.11.

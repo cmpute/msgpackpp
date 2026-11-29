@@ -14,7 +14,9 @@ Two packages come out of the one source, by `MSGPACKPP_PYTHON_API`:
 `MSGPACKPP_OPTIMIZE` variable is the mode of the build, ReleaseSafe unless
 set, and `MSGPACKPP_TARGET` a Zig target, for a cross build of the limited
 API. The full API has the layout of the interpreter whose headers are read,
-so it builds for the machine it is built on.
+so it builds for the machine it is built on. The `MSGPACKPP_CPU` variable
+is the CPU of the build, instead of the portable `x86_64_v2` that
+`build.zig` holds an x86-64 build to.
 """
 
 import os
@@ -60,6 +62,8 @@ class build_zig(build_ext):
             "-Doptimize=" + optimize,
             "--prefix", str(prefix.resolve()),
         ]
+        if os.environ.get("MSGPACKPP_CPU"):
+            command += ["-Dcpu=" + os.environ["MSGPACKPP_CPU"]]
         if not LIMITED:
             # The file goes by the name the interpreter looks for, which
             # tells its version.
