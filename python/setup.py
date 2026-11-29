@@ -71,6 +71,11 @@ class build_zig(build_ext):
                 "-Dpython-api=full",
                 "-Dpython-ext-suffix=" + sysconfig.get_config_var("EXT_SUFFIX"),
             ]
+        if sys.platform == "darwin":
+            # The floor of the build is macOS 11 (see build.zig), and
+            # bdist_wheel takes the platform tag of the wheel from this
+            # variable, so the two have to say the same thing.
+            os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "11.0")
         if sys.platform == "win32" and not LIMITED:
             # The full flavor is for this interpreter alone, and links its
             # own import library, next to the interpreter (a venv has none).

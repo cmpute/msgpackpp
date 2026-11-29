@@ -364,13 +364,15 @@ symbols of the stable ABI that the module imports); the full flavor
 links `pythonXY.lib` from the interpreter's `libs/` directory as
 before.
 
-### The CPU baseline of the extension
+### The ABI floor of the extension
 
 Decided 2026-11-29, after the CI kept dying with SIGILL on a rotating cast of jobs.
 
 `zig build` for a native target reads the CPU features of the machine that builds, and the wheel and test jobs of the CI run on different hosts. The x86-64 runners of GitHub are a mixed pool of Intel (AVX-512) and AMD EPYC Zen (no AVX-512) machines: a wheel that an Intel host built carries AVX-512, and a test job on an AMD host executes one at the first heavy `packb` — the module-level one of `test_memory.py:35`, which runs at collection time on every version — and dies with exit 132. Which Pythons fail in a run is which hosts they drew: ubuntu 3.11/3.13 one run, ubuntu 3.12/3.13 and Windows 3.10 the next. The macOS and arm runners never fail, because their pools have one CPU each. For one wheel on one CPU the behavior is deterministic: the wheel of run 46268209954 holds 1847 AVX-512 instructions and aborts 5 of 5 runs on a Ryzen 7535U, while a build held to `x86_64_v2` passes with none in the file.
 
 `build.zig` holds a native x86-64 build of the extension to `x86_64_v2` — Haswell (2013) and every AMD Zen — unless `-Dcpu=` names a CPU, and `setup.py` passes `MSGPACKPP_CPU` through for the same. A cross build keeps the baseline, and the other architectures keep the CPU of the host. This matters beyond the CI: published wheels must not carry the instruction set of whatever machine built them, and before the pin every run built a file with a different one.
+
+The same hold applies to the rest of the host, for a build with no `-Dtarget`: Linux is pinned to glibc 2.17 — CentOS 7 and everything since, the floor of the `manylinux_2_17` wheels that PyPI takes — and macOS to 11.0, which `setup.py` echoes into `MACOSX_DEPLOYMENT_TARGET`, the variable that names the platform tag of the wheel, so the file and its tag say the same thing. On x86-64 the CPU floor stays `x86_64_v2`; on Linux arm64 it is the baseline of armv8-a; on macOS arm64 the CPU of the host stays, whose real machines are all Apple silicon of one family. `auditwheel repair` in the CI workflow verifies the Linux wheels against the policy and renames them to `manylinux_2_17`, so a wheel that drifts over the floor fails there instead of on PyPI.
 
 ### Known issue: a small `None` deficit on 3.10 and 3.11
 
@@ -400,7 +402,7 @@ warm-up absorbs.
 
 ### License
 
-Deferred. The repository has no `LICENSE` file, and one must be chosen before anything is published.
+Decided 2026-11-29: Apache 2.0 — `LICENSE` at the root, `license = "Apache-2.0"` in `python/pyproject.toml`. The explicit patent grant and its defensive termination are why msgpack itself and the data and ML infrastructure around it all use it, and MIT offers nothing beyond brevity that this project needs.
 
 ### Defaults taken without confirmation
 
@@ -424,4 +426,4 @@ Deferred. The repository has no `LICENSE` file, and one must be chosen before an
 3. [x] Build the deserializer: scanner, then value tree, then typed decoding.
 4. [x] Review Goal 1: fix what it found, take the optimizations that were measured, and settle the API.
 5. [x] Python, in order: make `pack` crash-proof and define the type table; add `unpackb`/`Unpacker` (this needs the Zig deserializer), then `Packer`, then `ExtType`/`Timestamp`/exceptions. Then the formats of msgpack++ both ways, the tests, the README, and the packaging; see [Goal 2: Python wrapper](#goal-2-python-wrapper).
-6. [x] CI, and a build of the wheel for each platform with a runner: `.github/workflows/python.yml` builds the `cp310-abi3` wheel and the one with the whole API of CPython 3.12 on Linux x86-64 and arm64, macOS, and Windows, and tests them. What is left is publishing: a `manylinux` tag for the Linux wheels, which PyPI asks for, and a release job.
+6. [x] CI, and a build of the wheel for each platform with a runner: `.github/workflows/python.yml` builds the `cp310-abi3` wheel and the one with the whole API of CPython 3.12 on Linux x86-64 and arm64, macOS, and Windows, repairs the Linux ones to `manylinux_2_17`, and tests them. The release job is `.github/workflows/release.yml`: an on-demand run builds the wheels of the commit at hand again and publishes them to PyPI by trusted publishing. What is left is the one-time setup on PyPI — the project with this workflow as its trusted publisher — and the decision of when to cut a version.

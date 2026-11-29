@@ -3,7 +3,7 @@
 # package: the version is the one the sources are written for. The wheel
 # tag, abi3 from 3.10 on or the one version of a build with the whole API,
 # is set in `setup.py`, by `MSGPACKPP_PYTHON_API`.
-requires = ["setuptools>=68", "wheel", "ziglang==0.17.1"]
+requires = ["setuptools>=77", "wheel", "ziglang==0.17.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,6 +11,7 @@ name = "msgpackpp"
 version = "0.1.0"
 description = "MessagePack++ for Python: a serializer and deserializer written in Zig"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 keywords = ["msgpack", "messagepack", "serialization", "zig"]
 classifiers = [

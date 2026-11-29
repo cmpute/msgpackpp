@@ -1,0 +1,67 @@
+name: Release
+
+# Publishes the wheels of the commit at hand to PyPI, on demand. The
+# publish job is trusted publishing: PyPI has to know this repository and
+# workflow as the trusted publisher of the project, which is set once on
+# pypi.org under Publishing → Add a pending publisher (or on an existing
+# project, under Publish → Trusted publishers).
+# The matrix is the one of `python.yml`; the wheels it builds are tested
+# there first, and this workflow publishes the tags of a proven commit.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The same versions as `python.yml`.
+  ZIG: "0.17.1"
+  PYTHON: "3.12"
+
+jobs:
+  wheels:
+    name: wheel ${{ matrix.api }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        api: [limited, full]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON }}
+      - run: python -m pip install "ziglang==${{ env.ZIG }}" setuptools wheel
+      - run: python -m pip wheel ./python --no-build-isolation --no-deps -w dist
+        env:
+          MSGPACKPP_PYTHON_API: ${{ matrix.api }}
+      - name: Repair the Linux wheels to manylinux
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install auditwheel patchelf
+          mkdir in && mv -v dist/*.whl in/
+          auditwheel repair --wheel-dir dist in/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.api }}-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: wheels
+    runs-on: ubuntu-latest
+    permissions:
+      # Trusted publishing: the action exchanges the OIDC token of this run
+      # for the credentials of the project on PyPI.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - run: test "$(ls dist/*.whl | wc -l)" -eq 8 && ls dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

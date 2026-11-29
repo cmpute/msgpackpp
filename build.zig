@@ -45,18 +45,40 @@ pub fn build(b: *std.Build) !void {
     // directly, which is faster, and serves that CPython alone.
     const Api = enum { limited, full };
     const api = b.option(Api, "python-api", "limited: one file for every CPython from 3.10 on. full: the whole API of the interpreter whose headers are given, which is faster and serves that CPython alone") orelse .limited;
-    // The extension travels to machines that did not build it, so it must
-    // not carry the instruction set of the machine that did: with a native
-    // target Zig reads the CPU of the host, and a file that a machine with,
-    // say, AVX-512 built dies on a machine without it with SIGILL, which is
-    // what the CI ran into. A native x86-64 build is held to x86_64_v2, the
-    // level of every chip since Haswell (2013) and of every AMD Zen, unless
-    // `-Dcpu=` names one; a cross build keeps the baseline, and so does the
-    // host CPU of the other architectures.
+    // The extension travels to machines that did not build it, so a build
+    // for the host is held to an ABI floor, unless `-Dtarget=` names a
+    // target. Without it Zig reads everything of the host: its CPU, which
+    // is how a wheel with AVX-512 died on an AMD host with SIGILL in the
+    // CI, its glibc, whose version the wheels of PyPI may not exceed, and
+    // its macOS version, which the Mach-O would demand at load. The floors:
+    // the glibc of manylinux_2_17, macOS 11, x86_64_v2 on x86-64, the
+    // baseline of armv8-a on Linux arm64, and the CPU of the host on macOS
+    // arm64, where every real machine is Apple silicon of one family
+    // anyway. `-Dcpu=` still names another CPU.
     const cpu_pinned = b.user_input_options.get("cpu") != null;
     var query = target.query;
-    if (!cpu_pinned and query.cpu_arch == null and target.result.cpu.arch == .x86_64) {
-        query.cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v2 };
+    if (query.cpu_arch == null) {
+        switch (target.result.os.tag) {
+            .linux => {
+                query.os_tag = .linux;
+                query.abi = .gnu;
+                query.glibc_version = .{ .major = 2, .minor = 17, .patch = 0 };
+            },
+            .macos => {
+                query.os_tag = .macos;
+                query.os_version_min = .{ .semver = .{ .major = 11, .minor = 0, .patch = 0 } };
+            },
+            else => {},
+        }
+        if (!cpu_pinned) {
+            switch (target.result.cpu.arch) {
+                .x86_64 => query.cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v2 },
+                .aarch64 => if (target.result.os.tag == .linux) {
+                    query.cpu_model = .baseline;
+                },
+                else => {},
+            }
+        }
     }
     const extension_target = b.resolveTargetQuery(query);
     const cpython = b.addTranslateC(.{
