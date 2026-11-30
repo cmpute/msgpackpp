@@ -32,7 +32,9 @@ Timestamp extension type is assigned to extension type `-1`. It defines 4 format
 
     An encoder may write timestamp 16 in ext 8 instead, as `0xc7 0x02 0xff`, whose
     shape a decoder of vanilla MessagePack reads as a well-formed extension of two
-    bytes as well.
+    bytes as well. The 16-bit format is for values of day granularity, which a
+    calendar date is: an encoder may keep an instant that falls on midnight in one
+    of the wider formats, so that it decodes as the instant it is.
 
     timestamp 32 stores the number of seconds that have elapsed since 1970-01-01 00:00:00 UTC
     in an 32-bit unsigned integer:

@@ -213,10 +213,39 @@ def test_datetime_option():
         pack(moment)
     with pytest.raises(ValueError, match="tzinfo=None"):
         pack(datetime.datetime(2020, 1, 1), datetime=True)
-    for value in (datetime.date(2020, 1, 1), datetime.time(1), datetime.timedelta(1)):
+    for value in (datetime.time(1), datetime.timedelta(1)):
         with pytest.raises(TypeError, match="can not serialize 'datetime."):
             pack(value, datetime=True)
-    assert Packer(datetime=True, default=lambda o: "d").pack(datetime.date(2020, 1, 1)) == b"\xa1d"
+
+
+def test_date_option():
+    utc = datetime.timezone.utc
+    day = datetime.date(2020, 9, 13)
+    days = (day - datetime.date(1970, 1, 1)).days
+    # A date is a timestamp of whole days, in the 16-bit format, and comes
+    # back as a date; without the option it is not a timestamp at all.
+    assert pack(day, datetime=True) == b"\xd8\x2f" + days.to_bytes(2, "big")
+    assert pack(day, datetime=True, compatible_mode=True) == b"\xc7\x02\xff" + days.to_bytes(2, "big")
+    back = unpack(pack(day, datetime=True), timestamp=3)
+    assert back == day and type(back) is datetime.date
+    assert unpack(pack(day, datetime=True)) == Timestamp(days * 86400, 0)
+    assert Packer(datetime=True, default=lambda o: "d").pack(day) == pack(day, datetime=True)
+    assert Packer(default=lambda o: "d").pack(day) == b"\xa1d"
+    with pytest.raises(TypeError, match="can not serialize 'datetime.date' object"):
+        pack(day)
+    # The bounds of the 16-bit format: its first and last day, and the days
+    # of the years outside it, which take the 96-bit format.
+    assert pack(datetime.date(1970, 1, 1), datetime=True) == b"\xd8\x2f\x00\x00"
+    assert pack(datetime.date(2149, 6, 6), datetime=True) == b"\xd8\x2f\xff\xff"
+    edge = datetime.date(2149, 6, 7)
+    assert pack(edge, datetime=True) == b"\xd8\xcf\x00\x00\x00\x00" + (65536 * 86400).to_bytes(8, "big")
+    # A day of the years outside the 16-bit format rides the 96-bit one, and
+    # a 96-bit timestamp is an instant, so it comes back as the aware UTC
+    # datetime of its midnight, not as a date.
+    assert unpack(pack(edge, datetime=True), timestamp=3) == datetime.datetime(2149, 6, 7, tzinfo=utc)
+    early = datetime.date(1969, 12, 31)
+    assert pack(early, datetime=True) == b"\xd8\xcf\x00\x00\x00\x00" + (-86400).to_bytes(8, "big", signed=True)
+    assert unpack(pack(early, datetime=True), timestamp=3) == datetime.datetime(1969, 12, 31, tzinfo=utc)
 
 
 # Packed and deflated messages.

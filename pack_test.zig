@@ -321,6 +321,30 @@ test "pack: timestamp" {
     try expectPackedOptions("C70CFF00000000FFFFFFFFFFFFFFFF", Timestamp.fromUnix(-1), .{ .compatible_mode = true });
 }
 
+/// A value that asks for its timestamp in a format of its own, which a
+/// date does: whole days in the 16-bit format.
+const AsDays = struct {
+    timestamp: Timestamp,
+    format: Timestamp.Format,
+
+    pub fn msgPack(self: AsDays, stream: anytype) !void {
+        try stream.writeTimestampAs(self.timestamp, self.format);
+    }
+};
+
+test "pack: timestamp 16, the days" {
+    // The first day of the epoch and the last one of the format.
+    try expectPacked("D82F0000", AsDays{ .timestamp = Timestamp.fromDays(0).?, .format = .bits16 });
+    try expectPacked("D82FFFFF", AsDays{ .timestamp = Timestamp.fromDays(65_535).?, .format = .bits16 });
+    // A day of the years outside it takes the 96-bit format.
+    try expectPacked("D8CF000000000000000000000000", AsDays{ .timestamp = Timestamp.fromDays(0).?, .format = .bits96 });
+    try expectPacked("D8CF0000000000000001517EAE80", AsDays{ .timestamp = Timestamp.fromDays(65_535).?, .format = .bits96 });
+
+    // Vanilla reads a 16-bit timestamp through ext 8, which is what the
+    // compatible mode writes.
+    try expectPackedOptions("C702FF4756", AsDays{ .timestamp = Timestamp.fromDays(18_262).?, .format = .bits16 }, .{ .compatible_mode = true });
+}
+
 test "pack: ap numbers" {
     // 150 * 10^-2: the 1.50 from the decision to preserve trailing zeros.
     const decimal = ext.ApDecimal{ .negative = false, .mantissa = &.{0x96}, .exponent = -2 };

@@ -694,6 +694,18 @@ fn writeDatetime(state: *PackerState, object: *py.Object) py.Error!void {
     state.stream.write(value) catch |err| return raise(err);
 }
 
+/// A `date`, as a timestamp of whole days: the 16-bit format when the day
+/// is one it holds, and the 96-bit one for a date of the years outside it,
+/// which the day timestamps decode back to.
+fn writeDate(state: *PackerState, object: *py.Object) py.Error!void {
+    const ordinal = try py.callMethod(object, "toordinal", .{});
+    defer py.decref(ordinal);
+    const days = (try py.intAs(i64, ordinal)) - 719_163;
+    const value = ext.Timestamp.fromDays(days) orelse return py.valueError("the date is out of the range of Timestamp");
+    const format: ext.Timestamp.Format = if (days >= 0 and days <= 65_535) .bits16 else .bits96;
+    state.stream.writeTimestampAs(value, format) catch |err| return raise(err);
+}
+
 // Typed arrays
 
 /// What a buffer holds, for the element type of a typed array.
@@ -890,6 +902,10 @@ fn writeExtension(state: *PackerState, object: *py.Object) py.Error!bool {
     }
     if (state.options.datetime and py.isA(object, @ptrCast(@alignCast(try lib.imported(module, "datetime_type", "datetime", "datetime"))))) {
         try writeDatetime(state, object);
+        return true;
+    }
+    if (state.options.datetime and py.isA(object, @ptrCast(@alignCast(try lib.imported(module, "date_type", "datetime", "date"))))) {
+        try writeDate(state, object);
         return true;
     }
     return false;

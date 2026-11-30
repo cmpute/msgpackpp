@@ -96,6 +96,10 @@ pub const Timestamp = struct {
     pub const max_seconds64: i64 = (1 << 34) - 1;
 
     pub const Format = enum(u8) {
+        /// 16 unsigned bits of whole days, the format of a date. The
+        /// smallest-format choice never picks it: a value that has no time
+        /// of day is what asks for it, and it says so to `encodeAs`.
+        bits16,
         /// 32 unsigned bits of seconds.
         bits32,
         /// 34 bits of seconds and 30 bits of nanoseconds.
@@ -105,6 +109,7 @@ pub const Timestamp = struct {
 
         pub fn size(format: Format) usize {
             return switch (format) {
+                .bits16 => 2,
                 .bits32 => 4,
                 .bits64 => 8,
                 .bits96 => 12,
@@ -127,6 +132,13 @@ pub const Timestamp = struct {
     }
 
     pub fn fromUnix(seconds: i64) Timestamp {
+        return .{ .seconds = seconds, .nanoseconds = 0 };
+    }
+
+    /// The midnight UTC of the day that is `days` from the epoch, which is
+    /// what a date holds. Returns null when the seconds overflow.
+    pub fn fromDays(days: i64) ?Timestamp {
+        const seconds = std.math.mul(i64, days, 86_400) catch return null;
         return .{ .seconds = seconds, .nanoseconds = 0 };
     }
 
@@ -163,6 +175,12 @@ pub const Timestamp = struct {
         if (self.nanoseconds > max_nanoseconds) return null;
         var bytes: [max_size]u8 = undefined;
         switch (format) {
+            .bits16 => {
+                if (self.nanoseconds != 0) return null;
+                if (@mod(self.seconds, 86_400) != 0) return null;
+                const days = std.math.cast(u16, @divTrunc(self.seconds, 86_400)) orelse return null;
+                std.mem.writeInt(u16, bytes[0..2], days, big_endian);
+            },
             .bits32 => {
                 if (self.nanoseconds != 0) return null;
                 const seconds = std.math.cast(u32, self.seconds) orelse return null;
@@ -182,10 +200,14 @@ pub const Timestamp = struct {
         return .{ .bytes = bytes, .len = format.size(), .format = format };
     }
 
-    /// Decodes a payload of 4, 8, or 12 bytes. Returns null when the payload
-    /// has another length or the nanoseconds are out of range.
+    /// Decodes a payload of 2, 4, 8, or 12 bytes. Returns null when the
+    /// payload has another length or the nanoseconds are out of range.
     pub fn decode(data: []const u8) ?Timestamp {
         switch (data.len) {
+            2 => return .{
+                .seconds = @as(i64, std.mem.readInt(u16, data[0..2], big_endian)) * 86_400,
+                .nanoseconds = 0,
+            },
             4 => return .{
                 .seconds = std.mem.readInt(u32, data[0..4], big_endian),
                 .nanoseconds = 0,

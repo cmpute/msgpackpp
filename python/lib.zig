@@ -33,6 +33,7 @@ pub const State = struct {
     fraction_type: py.Owned = .{},
     array_type: py.Owned = .{},
     datetime_type: py.Owned = .{},
+    date_type: py.Owned = .{},
     /// The Unix epoch as an aware `datetime`, which dates the datetimes
     /// that the packer writes.
     epoch: py.Owned = .{},

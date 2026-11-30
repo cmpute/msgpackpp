@@ -958,8 +958,22 @@ pub const Decoder = struct {
                 defer py.decref(total);
                 return py.trueDivide(total, billion);
             },
-            else => return timestamp.toDatetimeValue(seconds, decoded.nanoseconds),
+            else => {
+                // A timestamp of whole days is a date, whose instant is the
+                // midnight UTC of that day.
+                if (data.len == 2) return self.dateValue(data);
+                return timestamp.toDatetimeValue(seconds, decoded.nanoseconds);
+            },
         }
+    }
+
+    /// The date that a 16-bit timestamp holds.
+    fn dateValue(self: *Decoder, data: []const u8) Error!*py.Object {
+        const days = std.mem.readInt(u16, data[0..2], .big);
+        const date = try lib.imported(self.state, "date_type", "datetime", "date");
+        const ordinal = try py.intFrom(719_163 + @as(i64, days));
+        defer py.decref(ordinal);
+        return py.callMethod(date, "fromordinal", .{ordinal});
     }
 
     /// A typed array as lists by its dimensions, or with `array.array` at

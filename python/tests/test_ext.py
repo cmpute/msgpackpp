@@ -100,6 +100,9 @@ def test_timestamp():
     assert Timestamp.from_datetime(datetime.datetime(1970, 1, 2)) == Timestamp(86400, 0)
     assert Timestamp(-1, 999999999).to_datetime() == datetime.datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=datetime.timezone.utc)
     assert Timestamp(0, 0).to_bytes() == b"\x00\x00\x00\x00"
+    # A day timestamp reads back into the instant of its midnight.
+    assert Timestamp.from_bytes(b"\x00\x00") == Timestamp(0, 0)
+    assert Timestamp.from_bytes(b"\x47\x56") == Timestamp(18262 * 86400, 0)
     for args in ((0, 10**9), ("s", 0), (0, -1)):
         with pytest.raises((TypeError, ValueError)):
             Timestamp(*args)

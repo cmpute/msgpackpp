@@ -332,7 +332,7 @@ fn fromBytes(class: *py.Type, data: *py.Object) py.Error!*py.Object {
     const bytes = try py.bytesOfAny(data);
     defer py.decref(bytes);
     const raw = try py.bytesOf(bytes);
-    const decoded = ext.Timestamp.decode(raw) orelse return py.valueError("Timestamp type can only be created from 32, 64, or 96-bit byte objects");
+    const decoded = ext.Timestamp.decode(raw) orelse return py.valueError("Timestamp type can only be created from 16, 32, 64, or 96-bit byte objects");
     const seconds = try py.intFrom(decoded.seconds);
     defer py.decref(seconds);
     return create(class, seconds, decoded.nanoseconds);

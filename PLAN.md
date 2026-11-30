@@ -51,7 +51,7 @@ Unchanged in 0.17, no action needed: `@typeInfo(...).int` and `.pointer`, `ptr_i
 
 - [x] complex 64 and complex 128 (`0xd4`, `0xd5`), from `std.math.Complex(f16)`, `(f32)`, and `(f64)`.
 - [x] Timestamp ext (-1) in all three sizes, in the smallest format that holds the value.
-- [ ] Timestamp 16, whole days since the epoch, which the spec now defines; the implementation still has the three sizes.
+- [x] Timestamp 16, whole days since the epoch, which the spec defines. `Timestamp.encodeAs(.bits16)` writes it and `decode` reads it, and the smallest-format choice keeps an instant in the wider formats; a Python `date` packs as one when the datetime option is on, and a 16-bit payload decodes to a `date` under `timestamp=3`.
 - [x] ap_float (-4) and ap_decimal (-5), as the carrier types of [Decisions](#decisions). `f16`, `f80`, and `f128` are written as exact ap_float values.
 - [x] packed_msg (-9): `Ext.packedMsg`. deflated_msg (-10): `pack.packDeflatedAlloc`, with `ext.deflate` and `ext.inflate` on top of `std.compress.flate`. The inflate side is checked against a stream made by zlib.
 - [ ] The `.mppk` file convention. Nothing in the code reads or writes files, so the convention is only documented in the spec.
@@ -415,7 +415,7 @@ Decided 2026-11-29: Apache 2.0 — `LICENSE` at the root, `license = "Apache-2.0
 - **Errors.** Exception names, hierarchy and messages mirror msgpack. A depth limit is reported as `ValueError`, as msgpack does.
 - **`ExtType`** accepts codes from -128 to 127, so unknown official ext types pass through as opaque data.
 - **No automatic wrapping.** `dump` and `pack(o, stream)` write plain bytes, not packed_msg, so msgpack can read them.
-- **Types msgpack rejects** stay rejected: `date`, `time`, `timedelta`, `set`, `frozenset` and naive `datetime`.
+- **Types msgpack rejects** stay rejected, with one addition: a `date` packs as a timestamp 16 of whole days when the datetime option is on, which msgpack cannot do; `time`, `timedelta`, `set`, `frozenset` and naive `datetime` stay rejected.
 - **Zig deserializer naming** mirrors `std.json` (`Scanner`, `Token`, `Value`, `parseFromSlice`).
 - **`[]const u8`** keeps the current rule: str when the content is valid UTF-8, otherwise bin.
 - **Release builds** use ReleaseSafe. Unpacking handles untrusted input, and in ReleaseFast an out-of-bounds access is undefined behaviour.

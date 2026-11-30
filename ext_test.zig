@@ -36,8 +36,10 @@ test "ext: timestamp" {
         try expectEqual(smallest, encoded.format);
         try expectEqual(smallest.size(), encoded.len);
         // Every format that can hold it does, and the others refuse it.
-        for ([_]Timestamp.Format{ .bits32, .bits64, .bits96 }) |format| {
+        for ([_]Timestamp.Format{ .bits16, .bits32, .bits64, .bits96 }) |format| {
             const fits = switch (format) {
+                .bits16 => want.nanoseconds == 0 and @mod(want.seconds, 86_400) == 0 and
+                    want.seconds >= 0 and want.seconds <= 65_535 * 86_400,
                 .bits32 => want.nanoseconds == 0 and want.seconds >= 0 and want.seconds <= Timestamp.max_seconds32,
                 .bits64 => want.seconds >= 0 and want.seconds <= Timestamp.max_seconds64,
                 .bits96 => true,
@@ -72,6 +74,26 @@ test "ext: timestamp" {
     try expectEqual(@as(u32, 500_000_000), split.nanoseconds);
     // Outside the range of the seconds field there is no timestamp.
     try expect(Timestamp.fromUnixNano((@as(i128, std.math.maxInt(i64)) + 1) * 1_000_000_000) == null);
+}
+
+test "ext: timestamp 16, the days" {
+    // The midnight of a day encodes to the day number, and decodes back.
+    const encoded = (Timestamp.fromDays(18_262) orelse unreachable).encodeAs(.bits16) orelse unreachable;
+    try expectEqual(@as(usize, 2), encoded.len);
+    try expectEqual([2]u8{ 0x47, 0x56 }, encoded.bytes[0..2].*);
+    const decoded = Timestamp.decode(encoded.bytes[0..2]).?;
+    try expectEqual(@as(i64, 18_262 * 86_400), decoded.seconds);
+    try expectEqual(@as(u32, 0), decoded.nanoseconds);
+    // The days of the format: none before the epoch, and 65,535 is the last.
+    try expect((Timestamp.fromDays(-1) orelse unreachable).encodeAs(.bits16) == null);
+    try expect((Timestamp.fromDays(65_535) orelse unreachable).encodeAs(.bits16) != null);
+    try expect((Timestamp.fromDays(65_536) orelse unreachable).encodeAs(.bits16) == null);
+    // A value with a time of day is not a whole day.
+    try expect((Timestamp.init(1, 0) orelse unreachable).encodeAs(.bits16) == null);
+    try expect((Timestamp.init(86_400, 5) orelse unreachable).encodeAs(.bits16) == null);
+    // The smallest-format choice keeps an instant in the wider formats: an
+    // instant that falls on a midnight is still an instant.
+    try expectEqual(Timestamp.Format.bits32, Timestamp.fromDays(0).?.smallestFormat());
 }
 
 test "ext: ap numbers" {

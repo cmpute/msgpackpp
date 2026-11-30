@@ -80,6 +80,7 @@ The formats of MessagePack, which are what `msgpack` reads and writes:
 | `ExtType(code, data)`       | ext 8 or larger, or fixext 1, 2, 4, 8, 16 |                           |
 | `Timestamp(seconds, nanoseconds)` | timestamp 32, 64, or 96            |                             |
 | a `datetime` with a `tzinfo`| timestamp                                | `datetime=True`             |
+| a `date`                    | timestamp 16, the whole days; a date of the years outside 1970–2149 takes timestamp 96 | `datetime=True` |
 | anything else               | what `default(obj)` returns              | `default`                   |
 
 Decoding is by the same table, with these choices:
@@ -91,7 +92,7 @@ Decoding is by the same table, with these choices:
 | array                 | `list`, or `tuple`              | `use_list=False`, `list_hook`     |
 | map                   | `dict`                          | `object_hook`, `object_pairs_hook`|
 | ext                   | `ExtType`, or what the hook returns | `ext_hook`                    |
-| timestamp             | `Timestamp`, float seconds, int nanoseconds, or `datetime` | `timestamp=0`, `1`, `2`, `3` |
+| timestamp             | `Timestamp`, float seconds, int nanoseconds, or `datetime`; the 16-bit one, of whole days, is a `date` | `timestamp=0`, `1`, `2`, `3` |
 
 A map key has to be a `str` or `bytes`, or the result is `ValueError`, unless `strict_map_key` is false. `strict_types=True` writes only the exact types of the table, no subclasses.
 
@@ -131,7 +132,7 @@ Options
 | `autoreset`       | `True`  | `pack` returns the bytes and empties the buffer                     |
 | `use_bin_type`    | `True`  | `bytes` as bin, and `str` of 32 bytes and up as str 8              |
 | `strict_types`    | `False` | only the exact types have a format                                  |
-| `datetime`        | `False` | a `datetime` with a `tzinfo` as a timestamp; a naive one is `ValueError` |
+| `datetime`        | `False` | a `datetime` with a `tzinfo` as a timestamp, and a `date` as one of whole days; a naive `datetime` is `ValueError` |
 | `unicode_errors`  | strict  | the handler for a `str` that is not UTF-8, like `"replace"`        |
 | `buf_size`        | 256 KiB | room for the buffer of a `Packer`, before it grows                 |
 | `compatible_mode` | `False` | only what vanilla MessagePack understands; see below                |
@@ -145,7 +146,7 @@ Options
 | `read_size`         | 1 MiB      | how much is read from it at a time                               |
 | `use_list`          | `True`     | an array as a `list`; false gives a `tuple`                      |
 | `raw`               | `False`    | a str as `bytes`                                                 |
-| `timestamp`         | `0`        | `Timestamp`, float seconds, int nanoseconds, or `datetime`       |
+| `timestamp`         | `0`        | `Timestamp`, float seconds, int nanoseconds, or `datetime`; a 16-bit timestamp is a `date` |
 | `strict_map_key`    | `True`     | a map key has to be `str` or `bytes`                             |
 | `unicode_errors`    | strict     | the handler for a str that is not UTF-8                          |
 | `object_hook`       | `None`     | called with each `dict` for its value                            |

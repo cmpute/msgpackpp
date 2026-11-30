@@ -292,6 +292,12 @@ pub fn WriteStreamOver(comptime Stack: type) type {
                 if (code < 0 and code != timestamp) return error.NotMsgpackCompatible;
                 // MessagePack has its own layout for timestamps.
                 if (code == timestamp) switch (length) {
+                    2 => {
+                        // The 16-bit format has no vanilla layout of its
+                        // own; ext 8 is the shape that vanilla reads.
+                        header[0..3].* = .{ 0xc7, 0x02, 0xff };
+                        len = 3;
+                    },
                     4 => {
                         header[0..2].* = .{ 0xd6, 0xff };
                         len = 2;
@@ -722,6 +728,16 @@ pub fn WriteStreamOver(comptime Stack: type) type {
 
         fn writeTimestamp(self: *Self, timestamp: Timestamp) Error!void {
             const encoded = timestamp.encode() orelse return error.InvalidValue;
+            try self.beginExt(encoded.len, @backingInt(ExtMarker.timestamp));
+            try self.writeRaw(encoded.bytes[0..encoded.len]);
+            try self.endExt();
+        }
+
+        /// Writes the timestamp in a format of the caller's choosing, for a
+        /// value whose type asks for one, like a date. Returns
+        /// `error.InvalidValue` when the timestamp does not fit the format.
+        pub fn writeTimestampAs(self: *Self, timestamp: Timestamp, format: Timestamp.Format) Error!void {
+            const encoded = timestamp.encodeAs(format) orelse return error.InvalidValue;
             try self.beginExt(encoded.len, @backingInt(ExtMarker.timestamp));
             try self.writeRaw(encoded.bytes[0..encoded.len]);
             try self.endExt();
