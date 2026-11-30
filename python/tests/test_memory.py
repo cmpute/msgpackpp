@@ -15,14 +15,16 @@ import pytest
 import msgpackpp
 
 # On 3.10 and 3.11 the one-time paths of the interpreter and our own error
-# paths leave a small deficit of `None` references behind, which surfaces
-# when the interpreter tears itself down; see the known issues in PLAN.md.
-# On 3.12 and later the singletons are immortal, the check is exact, and it
-# passes.
+# paths leave a small deficit of `None` references behind — about one per
+# ten calls of the probed error paths, and the first calls of
+# `int.from_bytes` and `Decimal.as_tuple` drop one each — which surfaces
+# when the interpreter tears itself down. Our own reference accounting
+# nets zero: the drops happen inside CPython. On 3.12 and later the
+# singletons are immortal, the check is exact, and it passes.
 pytestmark = pytest.mark.skipif(
     sys.version_info < (3, 12),
     reason="the exact refcount check trips over the one-time reference "
-    "deficit of CPython 3.10/3.11; see PLAN.md")
+    "deficit of CPython 3.10/3.11")
 from msgpackpp import ExtType, Packer, Timestamp, Unpacker
 from msgpackpp import exceptions
 
@@ -69,7 +71,7 @@ def nothing_left(name, run, rounds=50, strict=None):
     # one-time paths drains out during the warm-up. On 3.12 and later the
     # singletons are immortal and the tail does not exist, so the tolerance
     # there is zero. The `strict` flag relaxes it for the scenarios whose
-    # error paths still drip on 3.10 and 3.11; see PLAN.md.
+    # error paths still drip on 3.10 and 3.11.
     if strict is None:
         strict = sys.version_info >= (3, 12)
     gc.disable()

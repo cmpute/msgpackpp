@@ -7,8 +7,7 @@ This repository contains:
 
 - the [specification of the MessagePack++ format](spec/spec.md) and [of its extension types](spec/spec-ext.md);
 - [msgpackpp for Zig](#msgpackpp-for-zig), the reference serializer and deserializer, which is the root of this repository;
-- [msgpackpp for Python](python/), a wrapper around the Zig package;
-- [PLAN.md](PLAN.md), the implementation plan with its findings and decisions.
+- [msgpackpp for Python](python/), a wrapper around the Zig package.
 
 ## msgpackpp for Zig
 
